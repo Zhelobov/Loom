@@ -1,4 +1,4 @@
-name: Check modal overlay routing
+name: Check the Swift 6.2 Linux test selection
 on:
   push:
     branches: [checks/modal-overlay-routing]
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, macos-15-intel]
+        host: [ubuntu-24.04]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 37
     steps:
@@ -24,107 +24,49 @@ jobs:
           repository: TelegramMessenger/Loom
           ref: 25ecdfd6e1e9d25e315ff46fc464edc8cc91c5b6
           persist-credentials: false
-      - name: Check the patch and toolchain
+      - name: Set up Swiftly trust for the release toolchain
+        run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        with:
+          swift-version: '6.2.3'
+      - name: Reproduce the original Linux command and run all selected tests in batches
         run: |
           cd Loom
-          test "$(git rev-parse HEAD)" = "25ecdfd6e1e9d25e315ff46fc464edc8cc91c5b6"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            sw_vers
-            if [[ -d /Applications/Xcode_26.2.app ]]; then
-              echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
-              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
-            fi
-          fi
-          uname -sm
           swift --version
-          for f in Sources/LoomUI/Portable/ModalOverlayRegistry.swift Sources/LoomUI/ModalContext.swift Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Tests/LoomUITests/ModalPresentationTests.swift; do
-            cp "../candidate/$f" "$f"
-            git add -N "$f"
-          done
-          git diff --stat
-          git diff --check
-          git diff -U0 | bash scripts/unsafe-diff.sh -
-      - name: Build and test the portable package
-        if: runner.os == 'Linux'
-        run: |
-          cd Loom
-          swift test -j 4 --filter LoomUIPortableTests > "$RUNNER_TEMP/portable.log" 2>&1 || { tail -60 "$RUNNER_TEMP/portable.log"; grep -m15 'error:' "$RUNNER_TEMP/portable.log"; exit 1; }
-          grep -E "ModalOverlay|Executed [0-9]+ tests" "$RUNNER_TEMP/portable.log" | tail -25
-          swift test --skip-build --filter ModalOverlayRegistryTests
-      - name: Exercise the release build and check host identity and weak ownership
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p Overlay/Sources/LoomUI Overlay/Tests/OverlayTests
-          cp Loom/Sources/LoomUI/Portable/ModalOverlayRegistry.swift Overlay/Sources/LoomUI/
-          cp Loom/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Overlay/Tests/OverlayTests/
-          cd Overlay
-          cat > Package.swift <<'SWIFT'
-          // swift-tools-version: 5.9
-          import PackageDescription
-          let package = Package(name: "Overlay", targets: [
-              .target(name: "LoomUI"), .testTarget(name: "OverlayTests", dependencies: ["LoomUI"])
-          ])
-          SWIFT
-          swift test -c release
-          sed -i 's/weak var presentation:/var presentation:/;s/\$0.hostedPresentation === host && //' Sources/LoomUI/ModalOverlayRegistry.swift
-          if swift test -c release --filter testAdoptionRequiresBoth > "$RUNNER_TEMP/negative.log" 2>&1; then exit 1; fi
-          grep -F 'XCTAssertFalse failed' "$RUNNER_TEMP/negative.log"
-          grep -F 'XCTAssertNil failed' "$RUNNER_TEMP/negative.log"
-      - name: Exercise AppKit and LoomUI with the real windows and overlay tests
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p Overlay/Tests/OverlayTests
-          git -C Loom restore --source HEAD --worktree -- Sources/LoomUI/ModalContext.swift Tests/LoomUITests/ModalPresentationTests.swift
-          mv Loom/Sources/LoomUI/Portable/ModalOverlayRegistry.swift "$RUNNER_TEMP/registry.swift"
-          cp Loom/Tests/LoomUITests/ModalPresentationTests.swift Loom/Tests/LoomUITests/ModalTests.swift Overlay/Tests/OverlayTests/
-          cd Overlay
-          cat > Package.swift <<'SWIFT'
-          // swift-tools-version: 5.9
-          import PackageDescription
-          let package = Package(name: "Overlay", platforms: [.macOS(.v10_13)], dependencies: [
-              .package(path: "../Loom")
-          ], targets: [
-              .testTarget(name: "OverlayTests", dependencies: [.product(name: "LoomUI", package: "Loom")])
-          ])
-          SWIFT
-          run_tests() {
-            local log="$RUNNER_TEMP/$1.log"
-            echo "Testing $1"
-            local code=0
-            swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$log" 2>&1 || code=$?
-            grep -E 'REDUCED_MOTION|testAdopting|testChildWindow|testClosingTheSource|Executed [0-9]+ tests' "$log" | tail -22
-            if ! grep -q 'Test Suite .All tests. started' "$log"; then
-              tail -30 "$log"
-              grep -m15 'error:' "$log"
-              exit 1
+          test "$(git rev-parse HEAD)" = "25ecdfd6e1e9d25e315ff46fc464edc8cc91c5b6"
+          for variant in base overlay; do
+            echo "Testing $variant"
+            if [[ "$variant" == overlay ]]; then
+              for f in Sources/LoomUI/Portable/ModalOverlayRegistry.swift Sources/LoomUI/ModalContext.swift Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Tests/LoomUITests/ModalPresentationTests.swift; do cp "../candidate/$f" "$f"; done
             fi
-            grep -E 'Test Case .* failed \(' "$log" | sed -E 's/^.*\.([A-Za-z]+Tests test[A-Za-z0-9_]+)\].*/\1/' | sort > "$RUNNER_TEMP/$1-cases" || true
-            cat "$RUNNER_TEMP/$1-cases"
-            if [[ "$code" != 0 && ! -s "$RUNNER_TEMP/$1-cases" ]]; then tail -30 "$log"; exit 1; fi
-            if [[ "$1" == enabled && "$code" != 0 ]]; then grep -m12 'error:' "$log"; exit 1; fi
-          }
-          cat > Tests/OverlayTests/Display.swift <<'SWIFT'
-          import AppKit
-          import XCTest
-          import LoomUI
-          final class DisplayTests: XCTestCase {
-              func testMotionSettings() {
-                  print("REDUCED_MOTION", LoomModalView.reduceMotion(), LoomModalMorph.reduceMotion())
-              }
-          }
-          SWIFT
-          run_tests base
-          mv "$RUNNER_TEMP/registry.swift" ../Loom/Sources/LoomUI/Portable/ModalOverlayRegistry.swift
-          cp ../candidate/Sources/LoomUI/ModalContext.swift ../Loom/Sources/LoomUI/
-          cp ../candidate/Tests/LoomUITests/ModalPresentationTests.swift ../candidate/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Tests/OverlayTests/
-          run_tests candidate
-          diff -u "$RUNNER_TEMP/base-cases" "$RUNNER_TEMP/candidate-cases"
-          if [[ -s "$RUNNER_TEMP/candidate-cases" ]]; then
-            sed -i '' -e '/final class ModalTests: XCTestCase {/a\
-              override func setUp() { super.setUp(); LoomModalMorph.reduceMotion = { false }; LoomModalView.reduceMotion = { false } }
-            ' Tests/OverlayTests/ModalTests.swift
-            sed -i '' -e '/final class ModalPresentationTests: XCTestCase {/a\
-              override func setUp() { super.setUp(); LoomModalMorph.reduceMotion = { false }; LoomModalView.reduceMotion = { false } }
-            ' Tests/OverlayTests/ModalPresentationTests.swift
-            run_tests enabled
-          fi
+            if ! swift test --filter 'LoomTests|Loom3DPhysicsTests' > "$RUNNER_TEMP/$variant.log" 2>&1; then
+              if ! grep -F 'posix_spawn error: Argument list too long' "$RUNNER_TEMP/$variant.log" | cut -c1-90; then
+                tail -24 "$RUNNER_TEMP/$variant.log" | cut -c1-220
+                exit 1
+              fi
+            fi
+            swift test list --skip-build | grep -E '^(LoomTests|Loom3DPhysicsTests)\.' | sort > "$RUNNER_TEMP/$variant.cases"
+            wc -cl "$RUNNER_TEMP/$variant.cases"
+          done
+          diff -q "$RUNNER_TEMP/base.cases" "$RUNNER_TEMP/overlay.cases"
+          python3 - <<'PY'
+          import os,re,subprocess
+          from pathlib import Path
+          folder=Path(os.environ['RUNNER_TEMP'])
+          names=(folder/'overlay.cases').read_text().splitlines()
+          assert len(names)>1000
+          suites=sorted(set(x.split('/')[0] for x in names))
+          for i in range(0,len(suites),24):
+              batch=suites[i:i+24]
+              regex='^('+'|'.join(map(re.escape,batch))+')/'
+              expected=sum(name.split('/')[0] in batch for name in names)
+              p=subprocess.run(['swift','test','--skip-build','--filter',regex],capture_output=True,text=True)
+              log=p.stderr+p.stdout
+              if p.returncode!=0 or f'Executed {expected} tests, with 0 failures' not in log and f'Executed {expected} test, with 0 failures' not in log:
+                  print(log[-2400:])
+                  print([line[:250] for line in log.splitlines() if 'error:' in line][:10])
+                  raise SystemExit(1)
+              print('Verified',expected,'tests, first suite',batch[0],flush=True)
+          print('Complete selection passed',len(names))
+          PY
+          swift test --skip-build --filter LoomUIPortableTests | tail -18
