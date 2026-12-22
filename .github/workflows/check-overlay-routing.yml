@@ -74,7 +74,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir -p Overlay/Tests/OverlayTests
-          cp Loom/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Loom/Tests/LoomUITests/ModalPresentationTests.swift Overlay/Tests/OverlayTests/
+          cp Loom/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Loom/Tests/LoomUITests/ModalPresentationTests.swift Loom/Tests/LoomUITests/ModalTests.swift Overlay/Tests/OverlayTests/
           cd Overlay
           cat > Package.swift <<'SWIFT'
           // swift-tools-version: 5.9
