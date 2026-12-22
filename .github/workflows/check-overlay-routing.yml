@@ -1,0 +1,89 @@
+name: Check modal overlay routing
+on:
+  push:
+    branches: [checks/modal-overlay-routing]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Zhelobov/Loom'
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, macos-15-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          path: Loom
+          repository: TelegramMessenger/Loom
+          ref: eb6e31d5c9a77bdd206398ccd90ad3af66391a7c
+          persist-credentials: false
+      - name: Check the patch and toolchain
+        run: |
+          cd Loom
+          test "$(git rev-parse HEAD)" = "eb6e31d5c9a77bdd206398ccd90ad3af66391a7c"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers
+            if [[ -d /Applications/Xcode_26.2.app ]]; then
+              echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
+              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+            fi
+          fi
+          uname -sm
+          swift --version
+          for f in Sources/LoomUI/Portable/ModalOverlayRegistry.swift Sources/LoomUI/ModalContext.swift Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Tests/LoomUITests/ModalPresentationTests.swift; do
+            cp "../candidate/$f" "$f"
+            git add -N "$f"
+          done
+          git diff --stat
+          git diff --check
+          git diff -U0 | bash scripts/unsafe-diff.sh -
+      - name: Build and test the portable package
+        if: runner.os == 'Linux'
+        run: |
+          cd Loom
+          swift test -j 4 --filter LoomUIPortableTests > "$RUNNER_TEMP/portable.log" 2>&1 || { tail -60 "$RUNNER_TEMP/portable.log"; grep -m15 'error:' "$RUNNER_TEMP/portable.log"; exit 1; }
+          grep -E "ModalOverlay|Executed [0-9]+ tests" "$RUNNER_TEMP/portable.log" | tail -25
+          swift test --skip-build --filter ModalOverlayRegistryTests
+      - name: Exercise the release build and check host identity and weak ownership
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p Overlay/Sources/LoomUI Overlay/Tests/OverlayTests
+          cp Loom/Sources/LoomUI/Portable/ModalOverlayRegistry.swift Overlay/Sources/LoomUI/
+          cp Loom/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Overlay/Tests/OverlayTests/
+          cd Overlay
+          cat > Package.swift <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "Overlay", targets: [
+              .target(name: "LoomUI"), .testTarget(name: "OverlayTests", dependencies: ["LoomUI"])
+          ])
+          SWIFT
+          swift test -c release
+          sed -i 's/weak var presentation:/var presentation:/;s/\$0.hostedPresentation === host && //' Sources/LoomUI/ModalOverlayRegistry.swift
+          if swift test -c release --filter testAdoptionRequiresBoth > "$RUNNER_TEMP/negative.log" 2>&1; then exit 1; fi
+          grep -F 'XCTAssertFalse failed' "$RUNNER_TEMP/negative.log"
+          grep -F 'XCTAssertNil failed' "$RUNNER_TEMP/negative.log"
+      - name: Exercise AppKit and LoomUI with the real windows and overlay tests
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p Overlay/Tests/OverlayTests
+          cp Loom/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Loom/Tests/LoomUITests/ModalPresentationTests.swift Overlay/Tests/OverlayTests/
+          cd Overlay
+          cat > Package.swift <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "Overlay", platforms: [.macOS(.v10_13)], dependencies: [
+              .package(path: "../Loom")
+          ], targets: [
+              .testTarget(name: "OverlayTests", dependencies: [.product(name: "LoomUI", package: "Loom")])
+          ])
+          SWIFT
+          swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$RUNNER_TEMP/native.log" 2>&1 || { tail -45 "$RUNNER_TEMP/native.log"; grep -m20 'error:' "$RUNNER_TEMP/native.log"; exit 1; }
+          grep -E 'ModalOverlay|testAdopting|testChildWindow|testClosingTheSource|Executed [0-9]+ tests' "$RUNNER_TEMP/native.log" | tail -28
