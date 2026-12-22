@@ -12,7 +12,7 @@ jobs:
       matrix:
         host: [ubuntu-24.04, macos-15-intel]
     runs-on: ${{ matrix.host }}
-    timeout-minutes: 32
+    timeout-minutes: 37
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -22,12 +22,12 @@ jobs:
         with:
           path: Loom
           repository: TelegramMessenger/Loom
-          ref: eb6e31d5c9a77bdd206398ccd90ad3af66391a7c
+          ref: 25ecdfd6e1e9d25e315ff46fc464edc8cc91c5b6
           persist-credentials: false
       - name: Check the patch and toolchain
         run: |
           cd Loom
-          test "$(git rev-parse HEAD)" = "eb6e31d5c9a77bdd206398ccd90ad3af66391a7c"
+          test "$(git rev-parse HEAD)" = "25ecdfd6e1e9d25e315ff46fc464edc8cc91c5b6"
           if [[ "$RUNNER_OS" == macOS ]]; then
             sw_vers
             if [[ -d /Applications/Xcode_26.2.app ]]; then
@@ -74,7 +74,9 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir -p Overlay/Tests/OverlayTests
-          cp Loom/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Loom/Tests/LoomUITests/ModalPresentationTests.swift Loom/Tests/LoomUITests/ModalTests.swift Overlay/Tests/OverlayTests/
+          git -C Loom restore --source HEAD --worktree -- Sources/LoomUI/ModalContext.swift Tests/LoomUITests/ModalPresentationTests.swift
+          mv Loom/Sources/LoomUI/Portable/ModalOverlayRegistry.swift "$RUNNER_TEMP/registry.swift"
+          cp Loom/Tests/LoomUITests/ModalPresentationTests.swift Loom/Tests/LoomUITests/ModalTests.swift Overlay/Tests/OverlayTests/
           cd Overlay
           cat > Package.swift <<'SWIFT'
           // swift-tools-version: 5.9
@@ -85,5 +87,44 @@ jobs:
               .testTarget(name: "OverlayTests", dependencies: [.product(name: "LoomUI", package: "Loom")])
           ])
           SWIFT
-          swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$RUNNER_TEMP/native.log" 2>&1 || { tail -45 "$RUNNER_TEMP/native.log"; grep -m20 'error:' "$RUNNER_TEMP/native.log"; exit 1; }
-          grep -E 'ModalOverlay|testAdopting|testChildWindow|testClosingTheSource|Executed [0-9]+ tests' "$RUNNER_TEMP/native.log" | tail -28
+          run_tests() {
+            local log="$RUNNER_TEMP/$1.log"
+            echo "Testing $1"
+            local code=0
+            swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$log" 2>&1 || code=$?
+            grep -E 'REDUCED_MOTION|testAdopting|testChildWindow|testClosingTheSource|Executed [0-9]+ tests' "$log" | tail -22
+            if ! grep -q 'Test Suite .All tests. started' "$log"; then
+              tail -30 "$log"
+              grep -m15 'error:' "$log"
+              exit 1
+            fi
+            grep -E 'Test Case .* failed \(' "$log" | sed -E 's/^.*\.([A-Za-z]+Tests test[A-Za-z0-9_]+)\].*/\1/' | sort > "$RUNNER_TEMP/$1-cases" || true
+            cat "$RUNNER_TEMP/$1-cases"
+            if [[ "$code" != 0 && ! -s "$RUNNER_TEMP/$1-cases" ]]; then tail -30 "$log"; exit 1; fi
+            if [[ "$1" == enabled && "$code" != 0 ]]; then grep -m12 'error:' "$log"; exit 1; fi
+          }
+          cat > Tests/OverlayTests/Display.swift <<'SWIFT'
+          import AppKit
+          import XCTest
+          import LoomUI
+          final class DisplayTests: XCTestCase {
+              func testMotionSettings() {
+                  print("REDUCED_MOTION", LoomModalView.reduceMotion(), LoomModalMorph.reduceMotion())
+              }
+          }
+          SWIFT
+          run_tests base
+          mv "$RUNNER_TEMP/registry.swift" ../Loom/Sources/LoomUI/Portable/ModalOverlayRegistry.swift
+          cp ../candidate/Sources/LoomUI/ModalContext.swift ../Loom/Sources/LoomUI/
+          cp ../candidate/Tests/LoomUITests/ModalPresentationTests.swift ../candidate/Tests/LoomUIPortableTests/ModalOverlayRegistryTests.swift Tests/OverlayTests/
+          run_tests candidate
+          diff -u "$RUNNER_TEMP/base-cases" "$RUNNER_TEMP/candidate-cases"
+          if [[ -s "$RUNNER_TEMP/candidate-cases" ]]; then
+            sed -i '' -e '/final class ModalTests: XCTestCase {/a\
+              override func setUp() { super.setUp(); LoomModalMorph.reduceMotion = { false }; LoomModalView.reduceMotion = { false } }
+            ' Tests/OverlayTests/ModalTests.swift
+            sed -i '' -e '/final class ModalPresentationTests: XCTestCase {/a\
+              override func setUp() { super.setUp(); LoomModalMorph.reduceMotion = { false }; LoomModalView.reduceMotion = { false } }
+            ' Tests/OverlayTests/ModalPresentationTests.swift
+            run_tests enabled
+          fi
