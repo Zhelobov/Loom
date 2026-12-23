@@ -1,4 +1,4 @@
-name: Compare retained GPUI windows before and after release
+name: Measure the GPUI change array in an isolated Release test
 on:
   push:
     branches: [checks/closed-mirror-measure]
@@ -8,7 +8,7 @@ jobs:
   compare:
     if: github.repository == 'Zhelobov/Loom'
     runs-on: macos-26-intel
-    timeout-minutes: 85
+    timeout-minutes: 115
     env:
       BASE: 29a89551b124a64c2cbd785fdfe799f132ccc5d7
       LOOM_BENCH: '1'
@@ -69,7 +69,7 @@ jobs:
                   LoomGPUIHost.enabled = true
                   LoomGPUIHost.driven = true
                   LoomFrameClock.assumeVisible = true
-                  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+                  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
                   window.isReleasedWhenClosed = false
                   window.contentView?.wantsLayer = true
                   defer {
@@ -81,10 +81,13 @@ jobs:
                   for i in 1...32 {
                       try autoreleasepool {
                           window.orderFrontRegardless()
+                          window.contentView?.superview?.wantsLayer = true
+                          window.contentView?.superview?.layoutSubtreeIfNeeded()
+                          window.displayIfNeeded()
                           LoomGPUIHost.attach(window)
                           let surface = try XCTUnwrap(LoomGPUIHost.surface(for: window))
                           surface.pass(at: Double(i))
-                          XCTAssertTrue(surface.showsFrames)
+                          XCTAssertTrue(surface.showsFrames, "cycle \(i)")
                           XCTAssertEqual(log.probe.0, 1)
                           window.close()
                           XCTAssertFalse(surface.showsFrames)
@@ -108,7 +111,11 @@ jobs:
               }
           }
           SWIFT
-          git restore --source="$BASE" --worktree -- Tests/LoomUITests/GPUIHostTests.swift
+          cat >> Package.swift <<'SWIFT'
+
+          package.targets.removeAll { $0.name.hasSuffix("Tests") }
+          package.targets.append(.testTarget(name: "WindowMemoryTests", dependencies: ["LoomUI"], path: "Tests/LoomUITests", sources: ["ClosedMirrorProbeTests.swift"]))
+          SWIFT
           for pair in original candidate; do
             ref="$BASE"
             if [[ "$pair" = candidate ]]; then ref=HEAD; fi
