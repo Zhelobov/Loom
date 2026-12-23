@@ -82,7 +82,7 @@ final class Painter {
 
     func look(_ e: Element) -> Look {
         let kept = e.renderObject
-        if let known = kept as? Look, known.stamp == e.styleStamp, known.palette == type.generation { return known }
+        if let known = (kept as? Look) ?? StoryRingState.of(e)?.look, known.stamp == e.styleStamp, known.palette == type.generation { return known }
         let made = Look(e, palette, type.generation)
         if kept == nil || kept is Look { e.renderObject = made }
         if changingNodes.indices.contains(Int(e.node)), changingNodes[Int(e.node)] { made.changes = (kept as? Look)?.changes ?? ShownContent(e) }
@@ -488,7 +488,7 @@ final class Painter {
         case .radialProgress: radial(e, c, bounds)
         case .pieChart, .fireTimer: ring(e, c, inner)
         case .waveform: waveform(e, c, inner)
-        case .storyRing: stories(e, c, bounds)
+        case .storyRing: stories(e, look, c, bounds)
         case .textField, .searchField, .tokenField: input(e, c, bounds)
         case .codeField: code(e, c)
         case .colorPicker: ColorPicker.of(e).paint(c, bounds, clip: s.clip ? radii : nil)
@@ -982,10 +982,15 @@ final class Painter {
         }
     }
 
-    private func stories(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
-        let ring = StoryRingPaint(e.style.storyRing, palette: palette)
-        ring.draw(c, in: bounds, at: reducesMotion ? 0 : time)
-        if ring.model.showsProgress && !reducesMotion { again(1.0 / 60) }
+    private func stories(_ e: Element, _ look: Look, _ c: Canvas, _ bounds: CGRect) {
+        let state: StoryRingState
+        if let known = StoryRingState.of(e) {
+            state = known
+        } else {
+            state = StoryRingState(e, look, palette: palette, at: time)
+            e.renderObject = state
+        }
+        if state.draw(e, look, c, in: bounds, palette: palette, at: time, reducesMotion: reducesMotion) { again(1.0 / 60) }
     }
 
     private func input(_ e: Element, _ c: Canvas, _ bounds: CGRect) {

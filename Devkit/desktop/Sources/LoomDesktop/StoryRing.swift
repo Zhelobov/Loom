@@ -2,9 +2,69 @@ import CLoomHost
 import Foundation
 import LoomCore
 
+final class StoryRingState {
+    private static let fade = LoomCurve(kind: .timing("easeOut"), duration: 0.2, delay: 0)
+    private static let tween = LoomCurve(kind: .timing("easeInOut"), duration: 0.3, delay: 0)
+    private let link: ElementLink
+    private(set) var look: Look
+    private var paint: StoryRingPaint
+    private(set) var overlay: StoryRingPaint?
+    private var started: Double
+    private var opacity: Track<Double>
+    private var upload = Track(0.0)
+
+    static func of(_ e: Element) -> StoryRingState? {
+        guard let state = e.renderObject as? StoryRingState, state.link === e.link else { return nil }
+        return state
+    }
+
+    init(_ e: Element, _ look: Look, palette: Palette, at time: Double) {
+        link = e.link
+        self.look = look
+        paint = StoryRingPaint(e.style.storyRing, palette: palette)
+        started = time
+        opacity = Track(paint.model.showsProgress ? 1 : 0)
+    }
+
+    func draw(_ e: Element, _ look: Look, _ c: Canvas, in bounds: CGRect, palette: Palette, at time: Double, reducesMotion: Bool) -> Bool {
+        if self.look !== look {
+            self.look = look
+            paint = StoryRingPaint(e.style.storyRing, palette: palette)
+        }
+        let shows = paint.model.showsProgress
+        let target = shows ? 1.0 : 0.0
+        if reducesMotion { opacity = Track(target) }
+        let alpha = opacity.aim(target, Self.fade, at: time)
+        if shows {
+            let loading = paint.model.upload == nil
+            let end = Double(paint.model.progressValue ?? 0)
+            if overlay == nil || loading != (overlay?.model.upload == nil) || reducesMotion {
+                started = time
+                upload = Track(end)
+            }
+            overlay = paint
+            if !loading { overlay?.model.upload = Float(upload.aim(end, Self.tween, at: time)) }
+        } else if alpha == 0 {
+            overlay = nil
+        }
+        if alpha < 1 {
+            var base = paint, canvas = c
+            base.model = paint.model.drawing
+            canvas.alpha *= 1 - alpha
+            base.draw(canvas, in: bounds, at: 0)
+        }
+        if alpha > 0, let overlay {
+            var canvas = c
+            canvas.alpha *= alpha
+            overlay.draw(canvas, in: bounds, at: time - started)
+        }
+        return !reducesMotion && (shows || opacity.running)
+    }
+}
+
 struct StoryRingPaint {
     private static let defaults = LoomStoryRingColors<Ink> { Ink(rgb: $0) }
-    let model: LoomStoryRing<Ink>
+    var model: LoomStoryRing<Ink>
 
     init(_ value: Value, palette: Palette) {
         let seen = palette.isDark ? Array(repeating: palette.ink(.token("secondary"), "secondary").opaque(0.5), count: 2) : nil
