@@ -38,4 +38,58 @@ extension LoomView {
         }
         return nil
     }
+
+    var isPassivePreview: Bool {
+        var parent = superview
+        while let view = parent {
+            if (view as? LoomNativeContainerView)?.surface?.passive == true { return true }
+            parent = view.superview
+        }
+        return false
+    }
+
+    func holdsFirstResponder(for e: Element) -> Bool {
+        e.kind == .textField || e.kind.isFieldInput ? focusedInputElement === e : window?.firstResponder === self
+    }
+
+    func takeFirstResponder(for e: Element) -> Bool {
+        if e.kind == .textField || e.kind.isFieldInput, let responder = keyFieldResponder(e) ?? materializedInput(e)?.responder {
+            window?.makeFirstResponder(responder)
+            return false
+        }
+        if e.kind == .textField, let field = textField(for: e) {
+            window?.makeFirstResponder(field)
+        } else {
+            window?.makeFirstResponder(self)
+        }
+        return true
+    }
+
+    func hideFocusRing(detach: Bool = false) {
+        focusRing.isHidden = true
+        if detach { focusRing.removeFromSuperlayer() }
+    }
+
+    func drawFocusRing(around e: Element) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        focusRing.borderColor = theme.color(nil, default: "accent").copy(alpha: 0.6)
+        if focusRing.superlayer == nil { content.addSublayer(focusRing) }
+        focusRing.zPosition = 1000
+        placeFocusRing()
+        CATransaction.commit()
+    }
+
+    func placeFocusRing() {
+        guard focusRing.superlayer != nil, let e = focused else { return }
+        let ring = LoomFocusTraversal.ring(around: e, in: runtime)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let ring {
+            focusRing.frame = ring.frame
+            focusRing.cornerRadius = ring.radius
+        }
+        focusRing.isHidden = ring == nil
+        CATransaction.commit()
+    }
 }
