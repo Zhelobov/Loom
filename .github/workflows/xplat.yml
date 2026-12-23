@@ -1,132 +1,28 @@
-name: Check desktop keyboard and accessibility focus
+name: Check all portable suites with the exact keyboard focus revision
 on:
   push:
     branches: [checks/keyboard-focus]
 permissions:
   contents: read
 jobs:
-  verify:
+  portable:
     if: github.repository == 'Zhelobov/Loom'
-    strategy:
-      fail-fast: false
-      matrix:
-        host: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.host }}
-    timeout-minutes: 46
-    env:
-      BASE: 2e7e4571c1952acb4c36797fc4d1fee71d199d10
+    timeout-minutes: 24
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
-          path: candidate
+          ref: 3aa8a012be3df3aab09543ff769f8f5b76207e6b
           persist-credentials: false
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          path: Loom
-          repository: TelegramMessenger/Loom
-          ref: ${{ env.BASE }}
-          persist-credentials: false
-      - name: Configure the portable build
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
-          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - name: Import the Swift signing keys
+        run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
       - uses: swift-actions/setup-swift@v3
-        if: runner.os == 'Linux'
         with:
           swift-version: '6.2.3'
-      - uses: compnerd/gha-setup-swift@main
-        if: runner.os == 'Windows'
-        with:
-          swift-version: swift-6.2.3-release
-          swift-build: 6.2.3-RELEASE
-      - name: Prepare the working tree
-        shell: bash
+      - name: Run all tests without expanding every name into one argument
         run: |
-          cd Loom
-          test "$(git rev-parse HEAD)" = "$BASE"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            sw_vers
-            if [[ -d /Applications/Xcode_26.2.app ]]; then
-              echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
-              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
-            fi
-          fi
           swift --version
-          uname -sm
-          for f in Sources/LoomCore/FocusTraversal.swift Tests/LoomTests/FocusTraversalTests.swift Devkit/desktop/Sources/LoomDesktop/Screen.swift Sources/LoomUI/Focus.swift Sources/LoomUI/FocusedField.swift Sources/LoomUI/Mac/DocumentEventBinding.swift Devkit/desktop/Tests/LoomDesktopTests/FieldTests.swift Devkit/desktop/Sources/LoomDesktop/Access.swift Devkit/desktop/Tests/LoomDesktopTests/AccessTests.swift Sources/LoomUI/LoomView.swift; do
-            cp "../candidate/$f" "$f"
-            git add -N "$f"
-          done
-          git diff --stat
-          git diff --check
-          git diff -U0 | bash scripts/unsafe-diff.sh -
-      - name: Test portable field lookup on Windows
-        if: runner.os == 'Windows'
-        working-directory: Loom
-        shell: bash
-        run: |
-          MSYS2_ARG_CONV_EXCL=/STACK: swift test -j 4 -Xlinker /STACK:8388608 --filter 'FocusTraversalTests|LoomUIPortableTests|LayoutSessionTests' > checks.log 2>&1 || { tail -32 checks.log; grep -m15 'error:' checks.log; exit 1; }
-          grep -E 'FocusTraversalTests|Executed .* tests' checks.log | tail -28
-      - name: Test portable field lookup on Linux
-        if: runner.os == 'Linux'
-        working-directory: Loom
-        run: |
-          swift test -j 4 --filter 'FocusTraversalTests|LoomUIPortableTests|LayoutSessionTests' > checks.log 2>&1 || { tail -30 checks.log; grep -m16 'error:' checks.log; exit 1; }
-          grep -E 'FocusTraversalTests|Executed .* tests' checks.log | tail -32
-      - uses: ./Loom/.github/actions/setup-ffmpeg
-        if: runner.os == 'Windows'
-      - name: Build the native GPUI library for LoomDesktop
-        if: always() && !cancelled() && runner.os != 'macOS'
-        working-directory: Loom/Devkit/gpui
-        shell: bash
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_INCREMENTAL: '0'
-        run: |
-          rustc --version
-          if [[ "$RUNNER_OS" == 'Linux' ]]; then
-            library=$(cargo rustc --locked --lib --crate-type cdylib --features capture --message-format=json-render-diagnostics -- -C link-arg=-Wl,-soname,libloom_gpui.so | python3 ../desktop/package-library.py libloom_gpui.so)
-            test -f "$library/libloom_gpui.so"
-          else
-            library=$(cargo rustc --locked --lib --crate-type cdylib --features capture --message-format=json-render-diagnostics | python ../desktop/package-library.py loom_gpui.dll)
-            library=$(cygpath -m "$library")
-            cp "$library/loom_gpui.dll.lib" "$library/loom_gpui.lib"
-            cygpath -w "$library" >> "$GITHUB_PATH"
-          fi
-          echo "LOOM_HOST_LIBRARY=$library" >> "$GITHUB_ENV"
-      - name: Reproduce focus and stale accessibility actions on the original code
-        if: always() && !cancelled() && env.LOOM_HOST_LIBRARY != ''
-        shell: bash
-        run: |
-          cd Loom
-          git restore --source HEAD --worktree -- Devkit/desktop/Sources/LoomDesktop/Screen.swift Devkit/desktop/Sources/LoomDesktop/Access.swift
-          mv Sources/LoomCore/FocusTraversal.swift ../Control.swift
-          py=python3
-          if [[ "$RUNNER_OS" == 'Windows' ]]; then py=python; fi
-          "$py" - <<'PY'
-          from pathlib import Path
-          p=Path("Devkit/desktop/Tests/LoomDesktopTests/DragTests.swift")
-          s=p.read_text()
-          s=s.replace("var drag = DragGesture(nil, at: .zero, grab: .zero, time: 0)","var drag = LoomDragSamples()\n        drag.add(.zero, at: 0)").replace("drag.sample(CGPoint(x: i * 10", "drag.add(CGPoint(x: i * 10")
-          p.write_text("import LoomCore\n" + s, newline="\n")
-          PY
-          git diff -- Devkit/desktop/Tests/LoomDesktopTests/DragTests.swift
-          cd Devkit/desktop
-          prefix=()
-          if [[ "$RUNNER_OS" == 'Linux' ]]; then prefix=(xvfb-run -a); fi
-          if "${prefix[@]}" swift test -j 4 --filter 'testFocusOnlyVisitsTheSelectedPagerPage|testPagerDoesNotOfferOrEditAnInactiveField' > before.log 2>&1; then tail -20 before.log; exit 1; fi
-          tail -32 before.log
-          grep -E 'testFocusOnlyVisitsTheSelectedPagerPage.*XCTAssert' before.log || { grep -m12 'error:' before.log; exit 1; }
-          grep -E 'testPagerDoesNotOfferOrEditAnInactiveField.*XCTAssert' before.log
-      - name: Exercise accessibility, field, key and editor tests
-        if: always() && !cancelled() && env.LOOM_HOST_LIBRARY != ''
-        shell: bash
-        run: |
-          for f in Devkit/desktop/Sources/LoomDesktop/Screen.swift Devkit/desktop/Sources/LoomDesktop/Access.swift Sources/LoomCore/FocusTraversal.swift; do cp "candidate/$f" "Loom/$f"; done
-          cd Loom/Devkit/desktop
-          prefix=()
-          if [[ "$RUNNER_OS" == 'Linux' ]]; then prefix=(xvfb-run -a); fi
-          "${prefix[@]}" swift test -j 4 --filter 'DragTests.testVelocityCoversTheLastMovesOnly|AccessTests|FieldTests|KeyEntryTests|KeyTests|HostTests.testTab|HostTests.testRootField' > after.log 2>&1 || { tail -32 after.log; grep -m15 'error:' after.log; exit 1; }
-          grep -E 'testFocusOnly|testPagerDoesNot|Executed .* tests' after.log | tail -22
+          test "$(git rev-parse HEAD)" = 3aa8a012be3df3aab09543ff769f8f5b76207e6b
+          swift test -j 4 > "$RUNNER_TEMP/all.log" 2>&1 || { grep -E 'error:|failed' "$RUNNER_TEMP/all.log" | cut -c1-240 | tail -25; tail -15 "$RUNNER_TEMP/all.log"; exit 1; }
+          grep -E 'FocusTraversalTests|^Test Suite .All tests|Executed [1-9][0-9]{3} tests' "$RUNNER_TEMP/all.log" | tail -22
+          git diff --exit-code
