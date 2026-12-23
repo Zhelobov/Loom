@@ -1,6 +1,65 @@
 import AppKit
 import LoomCore
 
+extension LoomView {
+    public func routeGameKey(_ event: NSEvent, down: Bool) {
+        if down, event.keyCode == 53 { releasePointerLock() }
+        if plugins.contains(where: { down ? $0.keyDown(self, event: event) : $0.keyUp(self, event: event) }) { return }
+        let name = LoomPlugins.keyName(event)
+        if down {
+            if focusTakesKey(name) { keyDown(with: event) }
+            else { _ = handle("key", [.string(name), LoomView.keyModifiers(event.modifierFlags)]) }
+        } else {
+            _ = handle("keyUp", [.string(name)])
+        }
+    }
+
+    public override func keyUp(with event: NSEvent) {
+        if !plugins.isEmpty, plugins.contains(where: { $0.keyUp(self, event: event) }) { return }
+        super.keyUp(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if let documentTextInput {
+            if !hasMarkedText(), documentTextInput.handleKey(event) { return }
+            if inputContext?.handleEvent(event) != true { super.keyDown(with: event) }
+            return
+        }
+        if event.keyCode == 53 { releasePointerLock() }
+        if !plugins.isEmpty, plugins.contains(where: { $0.keyDown(self, event: event) }) { return }
+        if routesKeys, let name = LoomView.keyName(event) ?? (routesShortcutKeys ? LoomView.shortcutKeyName(event) : nil), !focusTakesKey(name),
+           handleTaking("key", [.string(name), LoomView.keyModifiers(event.modifierFlags), .bool(event.isARepeat)], directInput: routesShortcutKeys && !event.isARepeat) { return }
+        if focused == nil, layerScrollMotion.keyDown(event) { return }
+        switch event.keyCode {
+        case 48:
+            moveFocus(forward: !event.modifierFlags.contains(.shift))
+        case 49, 36, 76:
+            if let e = focused, e.kind == .toggle {
+                activate(e, flipping: e, directInput: !event.isARepeat)
+            } else if let e = focused { activate(e, directInput: !event.isARepeat) } else { super.keyDown(with: event) }
+        case 123, 124:
+            if let e = focused, isBusy(e) { return }
+            let towardsMaximum = (event.keyCode == 124) != (focused?.style.flipsForRightToLeft == true)
+            if let e = focused, e.kind == .slider {
+                let step = sliderStep(e)
+                setSlider(e, max(e.style.minValue, min(e.style.maxValue, e.style.value + (towardsMaximum ? step : -step))))
+            } else if let e = focused, e.kind == .stepSlider {
+                stepSlider(e, by: towardsMaximum ? 1 : -1)
+            } else { super.keyDown(with: event) }
+        case 125, 126:
+            if let e = focused, e.kind == .slider, e.style.vertical {
+                if isBusy(e) { return }
+                let step = event.keyCode == 126 ? sliderStep(e) : -sliderStep(e)
+                setSlider(e, max(e.style.minValue, min(e.style.maxValue, e.style.value + step)))
+            } else { super.keyDown(with: event) }
+        case 53:
+            focus(nil)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+}
+
 extension LoomView: DocumentEventHost {
     var documentEventTime: Double { CACurrentMediaTime() }
 
