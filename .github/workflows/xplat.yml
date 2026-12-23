@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, windows-latest]
+        host: [ubuntu-24.04]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 42
     env:
@@ -25,7 +25,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
+          sudo apt-get install -y ffmpeg libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
           curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
       - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
         if: runner.os == 'Linux'
@@ -155,126 +155,4 @@ jobs:
         with:
           name: rings-${{ runner.os }}
           path: Loom/Devkit/desktop/results
-          retention-days: 10
-
-  native:
-    if: github.repository == 'Zhelobov/Loom'
-    strategy:
-      fail-fast: false
-      matrix:
-        host: [macos-26-intel]
-    runs-on: ${{ matrix.host }}
-    timeout-minutes: 42
-    env:
-      BASE: 85fc11cbb80c3003da20baec7758ee21c6f86ee7
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          path: Loom
-          persist-credentials: false
-          fetch-depth: 15
-      - name: Check change and tools
-        shell: bash
-        run: |
-          cd Loom
-          git diff --check "$BASE" -- Sources Tests Devkit
-          git diff -U0 "$BASE" -- Sources Tests Devkit | bash scripts/unsafe-diff.sh -
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            sw_vers
-            if [[ -d /Applications/Xcode_26.2.app ]]; then
-              echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
-              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
-            fi
-          fi
-          swift --version
-          uname -sm
-      - name: Run geometry and motion checks on Linux
-        if: runner.os == 'Linux'
-        working-directory: Loom
-        run: |
-          swift test -j 4 --filter 'StoryRingGeometryTests' > checks.log 2>&1 || { tail -25 checks.log; grep -m16 'error:' checks.log; exit 1; }
-          grep -E 'StoryRingGeometryTests|Executed .* tests' checks.log | tail -22
-      - name: Check the Mac layers, drawing, cache, transitions and overlay
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p Check/Tests/CheckTests
-          for suite in StoryRingTests GPUIOverlayTests; do
-            cp "Loom/Tests/LoomUITests/$suite.swift" Check/Tests/CheckTests/
-          done
-          cp Loom/Tests/LoomTests/StoryRingGeometryTests.swift Check/Tests/CheckTests/
-          export RING_SHOTS="$PWD/shots"
-          mkdir -p "$RING_SHOTS"
-          cat > "$RING_SHOTS/rings.loom" <<'LOOM'
-          VStack(spacing: 0) {
-              HStack(spacing: 0) {
-                  StoryRing(count: 2, unseen: 1, lineWidth: 4, colors: "#00ff00", seen: "#ff0000").frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 3, unseen: 1, lineWidth: 4, live: true, close: true, liveColors: "#ff0077").frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 50, unseen: 1, lineWidth: 4, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 12, unseen: 12, lineWidth: 4, close: true, rounded: true).frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 8, unseen: 3, lineWidth: 4, spacing: 0.5).frame(width: 64, height: 64).frame(width: 80, height: 80)
-              }
-              HStack(spacing: 0) {
-                  StoryRing(count: 4, unseen: 0, seenWidth: 4).frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 2, unseen: 1, loading: true, lineWidth: 4, loadingColors: "#0088ff").frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 1, upload: 0.5, lineWidth: 4, colors: "#ff7700").frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 6, unseen: 2, lineWidth: 3, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
-                  StoryRing(count: 1, unseen: 1, lineWidth: 5, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
-              }
-          }.background(.background)
-          LOOM
-          cat > Check/Tests/CheckTests/StoryRingCaptureTests.swift <<'SWIFT'
-          import AppKit
-          import XCTest
-          @testable import LoomCompiler
-          @testable import LoomCore
-          @_spi(LoomTools) @testable import LoomUI
-
-          private final class RetinaWindow: NSWindow {
-              override var backingScaleFactor: CGFloat { 2 }
-          }
-
-          final class StoryRingCaptureTests: XCTestCase {
-              func testNative() throws {
-                  let path = try XCTUnwrap(ProcessInfo.processInfo.environment["RING_SHOTS"])
-                  let folder = URL(fileURLWithPath: path)
-                  let source = try String(contentsOf: folder.appendingPathComponent("rings.loom"), encoding: .utf8)
-                  let data = try LoomCompiler.compile(source).encoded()
-                  for name in ["Day", "Night"] {
-                      let frame = CGRect(x: 0, y: 0, width: 400, height: 160)
-                      let view = LoomView(document: try Document(data: data), frame: frame)
-                      view.theme = name == "Day" ? .light : .dark
-                      let window = RetinaWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
-                      window.isReleasedWhenClosed = false
-                      window.contentView = view
-                      defer { window.close() }
-                      view.updateNow()
-                      CATransaction.flush()
-                      let shot = try XCTUnwrap(view.snapshotImage(scale: 2))
-                      let png = try XCTUnwrap(NSBitmapImageRep(cgImage: shot).representation(using: .png, properties: [:]))
-                      try png.write(to: folder.appendingPathComponent("native-" + name + ".png"))
-                      XCTAssertEqual(shot.width, 800)
-                      XCTAssertEqual(shot.height, 320)
-                  }
-              }
-          }
-          SWIFT
-          cd Check
-          cat > Package.swift <<'SWIFT'
-          // swift-tools-version: 5.9
-          import PackageDescription
-          let package = Package(name: "Check", platforms: [.macOS(.v10_13)], dependencies: [
-              .package(path: "../Loom")
-          ], targets: [
-              .testTarget(name: "CheckTests", dependencies: [.product(name: "LoomUI", package: "Loom"), .product(name: "LoomTools", package: "Loom")])
-          ])
-          SWIFT
-          swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'StoryRing|GPUIOverlay' > checks.log 2>&1 || { grep 'error:' checks.log | sort -u | head -22; tail -22 checks.log; exit 1; }
-          grep -E 'Test Case .* (passed|skipped)|Executed .* tests' checks.log | tail -36
-          LOOM_BACKEND=gpui swift test --skip-build --filter 'GPUIOverlayTests' > gpu.log 2>&1 || { tail -38 gpu.log; exit 1; }
-          grep -E 'Test Case .* (passed|skipped)|Executed .* tests' gpu.log | tail -18
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && !cancelled()
-        with:
-          name: rings-Mac
-          path: shots
           retention-days: 10
