@@ -44,6 +44,19 @@ final class FocusTraversalTests: XCTestCase {
         XCTAssertNil(LoomFocusTraversal.next(in: [], after: nil, forward: true))
     }
 
+    func testFocusedFieldUsesItsOwnIdOrTheNearestNamedAncestor() throws {
+        let session = try session("""
+        VStack {
+            VStack {
+                TextField("First")
+                TextField("Second").id("input")
+            }.id("group")
+        }.id("outer")
+        """)
+        let fields = order(session.runtime)
+        XCTAssertEqual(fields.map { LoomFocusTraversal.fieldId($0) }, ["group", "input"])
+    }
+
     func testAlternativeSelectionAndTabOptOutAreIndependent() throws {
         let session = try session("""
         state include = true

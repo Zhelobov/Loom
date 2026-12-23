@@ -2,6 +2,15 @@ import Foundation
 import LoomCore
 
 extension LoomView {
+    var isPassivePreview: Bool {
+        var parent = superview
+        while let view = parent {
+            if (view as? LoomNativeContainerView)?.surface?.passive == true { return true }
+            parent = view.superview
+        }
+        return false
+    }
+
     func focusables(keeping kept: Element? = nil) -> [Element] {
         LoomFocusTraversal.order(in: runtime, keeping: kept, isInteractive: isInteractive)
     }
@@ -25,14 +34,32 @@ extension LoomView {
         focused = e
         defer { publishFocusedField() }
         guard let e = e else {
-            hideFocusRing()
+            focusRing.isHidden = true
             return
         }
         guard takeFirstResponder(for: e) else {
-            hideFocusRing(detach: true)
+            focusRing.isHidden = true
+            focusRing.removeFromSuperlayer()
             return
         }
         revealFocused()
+    }
+
+    func holdsFirstResponder(for e: Element) -> Bool {
+        e.kind == .textField || e.kind.isFieldInput ? focusedInputElement === e : window?.firstResponder === self
+    }
+
+    func takeFirstResponder(for e: Element) -> Bool {
+        if e.kind == .textField || e.kind.isFieldInput, let responder = keyFieldResponder(e) ?? materializedInput(e)?.responder {
+            window?.makeFirstResponder(responder)
+            return false
+        }
+        if e.kind == .textField, let field = textField(for: e) {
+            window?.makeFirstResponder(field)
+        } else {
+            window?.makeFirstResponder(self)
+        }
+        return true
     }
 
     func revealFocused() {
@@ -42,5 +69,26 @@ extension LoomView {
             else { scroll(ancestor, by: delta) }
         }
         drawFocusRing(around: e)
+    }
+
+    func drawFocusRing(around e: Element) {
+        LoomLayerTransaction.begin(animated: false)
+        focusRing.borderColor = theme.color(nil, default: "accent").copy(alpha: 0.6)
+        if focusRing.superlayer == nil { content.addSublayer(focusRing) }
+        focusRing.zPosition = 1000
+        placeFocusRing()
+        LoomLayerTransaction.commit()
+    }
+
+    func placeFocusRing() {
+        guard focusRing.superlayer != nil, let e = focused else { return }
+        let ring = LoomFocusTraversal.ring(around: e, in: runtime)
+        LoomLayerTransaction.begin(animated: false)
+        if let ring {
+            focusRing.frame = ring.frame
+            focusRing.cornerRadius = ring.radius
+        }
+        focusRing.isHidden = ring == nil
+        LoomLayerTransaction.commit()
     }
 }

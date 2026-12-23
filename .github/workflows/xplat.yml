@@ -1,4 +1,4 @@
-name: Check keyboard focus on pages and alternatives
+name: Check desktop keyboard and accessibility focus
 on:
   push:
     branches: [checks/keyboard-focus]
@@ -10,11 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [macos-26-intel]
+        host: [ubuntu-24.04, windows-latest, macos-26-intel]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 46
     env:
-      BASE: ed1bf6498daa0b443b002f3ca49f4318f0b786a0
+      BASE: 6a33a536709dd2215a0ccd0f5becd1559b686046
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -26,6 +26,21 @@ jobs:
           repository: TelegramMessenger/Loom
           ref: ${{ env.BASE }}
           persist-credentials: false
+      - name: Configure the portable build
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
       - name: Prepare the working tree
         shell: bash
         run: |
@@ -40,20 +55,33 @@ jobs:
           fi
           swift --version
           uname -sm
-          for f in Sources/LoomCore/FocusTraversal.swift Tests/LoomTests/FocusTraversalTests.swift Devkit/desktop/Sources/LoomDesktop/Screen.swift Sources/LoomUI/Focus.swift Sources/LoomUI/FocusedField.swift Sources/LoomUI/Mac/DocumentEventBinding.swift Devkit/desktop/Tests/LoomDesktopTests/FieldTests.swift Devkit/desktop/Sources/LoomDesktop/Access.swift Devkit/desktop/Tests/LoomDesktopTests/AccessTests.swift; do
+          for f in Sources/LoomCore/FocusTraversal.swift Tests/LoomTests/FocusTraversalTests.swift Devkit/desktop/Sources/LoomDesktop/Screen.swift Sources/LoomUI/Focus.swift Sources/LoomUI/FocusedField.swift Sources/LoomUI/Mac/DocumentEventBinding.swift Devkit/desktop/Tests/LoomDesktopTests/FieldTests.swift Devkit/desktop/Sources/LoomDesktop/Access.swift Devkit/desktop/Tests/LoomDesktopTests/AccessTests.swift Sources/LoomUI/LoomView.swift; do
             cp "../candidate/$f" "$f"
             git add -N "$f"
           done
           git diff --stat
           git diff --check
           git diff -U0 | bash scripts/unsafe-diff.sh -
+      - name: Test portable field lookup on Windows
+        if: runner.os == 'Windows'
+        working-directory: Loom
+        shell: bash
+        run: |
+          MSYS2_ARG_CONV_EXCL=/STACK: swift test -j 4 -Xlinker /STACK:8388608 --filter 'FocusTraversalTests|LoomUIPortableTests|LayoutSessionTests' > checks.log 2>&1 || { tail -32 checks.log; grep -m15 'error:' checks.log; exit 1; }
+          grep -E 'FocusTraversalTests|Executed .* tests' checks.log | tail -28
+      - name: Test portable field lookup on Linux
+        if: runner.os == 'Linux'
+        working-directory: Loom
+        run: |
+          swift test -j 4 --filter 'FocusTraversalTests|LoomUIPortableTests|LayoutSessionTests' > checks.log 2>&1 || { tail -30 checks.log; grep -m16 'error:' checks.log; exit 1; }
+          grep -E 'FocusTraversalTests|Executed .* tests' checks.log | tail -32
       - name: Test focus in NSWindow on macOS
         if: runner.os == 'macOS'
         run: |
           sed -i '' 's/let k = pow(Self.decay, CGFloat(max(0, now - since)) \* 60)/let k: CGFloat = pow(Self.decay, CGFloat(max(0, now - since)) * CGFloat(60))/' Loom/Sources/LoomCore/VoiceBlob.swift
           git -C Loom diff -- Sources/LoomCore/VoiceBlob.swift
           mkdir -p Check/Tests/CheckTests
-          for suite in PagerTests TextInputResponderTests FocusableOptOutTests InteractionTests; do
+          for suite in PagerTests TextInputResponderTests FocusableOptOutTests InteractionTests FakeImageSource AccessibilityScrollAreas ResizeStateTests KeyEntryTests KeyRoutingTests; do
             cp "Loom/Tests/LoomUITests/$suite.swift" Check/Tests/CheckTests/
           done
           cd Check
@@ -66,5 +94,50 @@ jobs:
               .testTarget(name: "CheckTests", dependencies: [.product(name: "LoomUI", package: "Loom"), .product(name: "LoomTools", package: "Loom")])
           ])
           SWIFT
-          swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'FocusTraversalTests|PagerTests.testKeyboardFocus|FocusableOptOutTests|TextInputResponderTests|InteractionTests.test(Tab|Focus|UpAndDown)' > checks.log 2>&1 || { grep 'error:' checks.log | sort -u | head -22; tail -30 checks.log; exit 1; }
+          swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'FocusTraversalTests|PagerTests.testKeyboardFocus|FocusableOptOutTests|TextInputResponderTests|InteractionTests.test(Tab|Focus|UpAndDown)|KeyRoutingTests|KeyEntryTests|ResizeStateTests.testGeometryRemovingTheFocusedField' > checks.log 2>&1 || { grep 'error:' checks.log | sort -u | head -22; tail -30 checks.log; exit 1; }
           grep -E 'Test Case .* passed|Executed .* tests' checks.log | tail -44
+      - uses: ./Loom/.github/actions/setup-ffmpeg
+        if: runner.os == 'Windows'
+      - name: Build the native GPUI library for LoomDesktop
+        if: always() && !cancelled() && runner.os != 'macOS'
+        working-directory: Loom/Devkit/gpui
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          rustc --version
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then
+            library=$(cargo rustc --locked --lib --crate-type cdylib --features capture --message-format=json-render-diagnostics -- -C link-arg=-Wl,-soname,libloom_gpui.so | python3 ../desktop/package-library.py libloom_gpui.so)
+            test -f "$library/libloom_gpui.so"
+          else
+            library=$(cargo rustc --locked --lib --crate-type cdylib --features capture --message-format=json-render-diagnostics | python ../desktop/package-library.py loom_gpui.dll)
+            library=$(cygpath -m "$library")
+            cp "$library/loom_gpui.dll.lib" "$library/loom_gpui.lib"
+            cygpath -w "$library" >> "$GITHUB_PATH"
+          fi
+          echo "LOOM_HOST_LIBRARY=$library" >> "$GITHUB_ENV"
+      - name: Reproduce focus and stale accessibility actions on the original code
+        if: always() && !cancelled() && env.LOOM_HOST_LIBRARY != ''
+        shell: bash
+        run: |
+          cd Loom
+          git restore --source HEAD --worktree -- Devkit/desktop/Sources/LoomDesktop/Screen.swift Devkit/desktop/Sources/LoomDesktop/Access.swift
+          mv Sources/LoomCore/FocusTraversal.swift ../Control.swift
+          cd Devkit/desktop
+          prefix=()
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then prefix=(xvfb-run -a); fi
+          if "${prefix[@]}" swift test -j 4 --filter 'testFocusOnlyVisitsTheSelectedPagerPage|testPagerDoesNotOfferOrEditAnInactiveField' > before.log 2>&1; then tail -20 before.log; exit 1; fi
+          tail -32 before.log
+          grep -E 'testFocusOnlyVisitsTheSelectedPagerPage.*XCTAssert' before.log || { grep -m12 'error:' before.log; exit 1; }
+          grep -E 'testPagerDoesNotOfferOrEditAnInactiveField.*XCTAssert' before.log
+      - name: Exercise accessibility, field, key and editor tests
+        if: always() && !cancelled() && env.LOOM_HOST_LIBRARY != ''
+        shell: bash
+        run: |
+          for f in Devkit/desktop/Sources/LoomDesktop/Screen.swift Devkit/desktop/Sources/LoomDesktop/Access.swift Sources/LoomCore/FocusTraversal.swift; do cp "candidate/$f" "Loom/$f"; done
+          cd Loom/Devkit/desktop
+          prefix=()
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" swift test -j 4 --filter 'AccessTests|FieldTests|KeyEntryTests|KeyTests|HostTests.testTab|HostTests.testRootField' > after.log 2>&1 || { tail -32 after.log; grep -m15 'error:' after.log; exit 1; }
+          grep -E 'testFocusOnly|testPagerDoesNot|Executed .* tests' after.log | tail -22

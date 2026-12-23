@@ -2,61 +2,27 @@ import AppKit
 import LoomCore
 
 extension LoomView {
-    public func routeGameKey(_ event: NSEvent, down: Bool) {
-        if down, event.keyCode == 53 { releasePointerLock() }
-        if plugins.contains(where: { down ? $0.keyDown(self, event: event) : $0.keyUp(self, event: event) }) { return }
-        let name = LoomPlugins.keyName(event)
-        if down {
-            if focusTakesKey(name) { keyDown(with: event) }
-            else { _ = handle("key", [.string(name), LoomView.keyModifiers(event.modifierFlags)]) }
-        } else {
-            _ = handle("keyUp", [.string(name)])
+    func observeFocusedField(_ window: NSWindow?) {
+        focusedFieldObservation = nil
+        guard let window, runtime.document.slot(named: LoomView.focusedFieldSlot) != nil else { return }
+        focusedFieldObservation = window.observe(\.firstResponder, options: []) { [weak self] _, _ in
+            if Thread.isMainThread { self?.publishFocusedField() } else { DispatchQueue.main.async { self?.publishFocusedField() } }
         }
+        publishFocusedField()
     }
 
-    public override func keyUp(with event: NSEvent) {
-        if !plugins.isEmpty, plugins.contains(where: { $0.keyUp(self, event: event) }) { return }
-        super.keyUp(with: event)
-    }
-
-    public override func keyDown(with event: NSEvent) {
-        if let documentTextInput {
-            if !hasMarkedText(), documentTextInput.handleKey(event) { return }
-            if inputContext?.handleEvent(event) != true { super.keyDown(with: event) }
-            return
+    var respondingInputElement: Element? {
+        guard let first = window?.firstResponder else { return nil }
+        if let field = (first as? LoomKeyFieldResponder)?.field, field.view === self, let e = field.owner { return e }
+        let firstView = first as? NSView
+        for (id, n) in natives {
+            guard let input = n as? LoomNativeTextInput, let e = renderer.controls[id], e.kind == .textField || e.kind.isFieldInput else { continue }
+            if input.responder === first || firstView?.isDescendant(of: input.view) == true { return e }
         }
-        if event.keyCode == 53 { releasePointerLock() }
-        if !plugins.isEmpty, plugins.contains(where: { $0.keyDown(self, event: event) }) { return }
-        if routesKeys, let name = LoomView.keyName(event) ?? (routesShortcutKeys ? LoomView.shortcutKeyName(event) : nil), !focusTakesKey(name),
-           handleTaking("key", [.string(name), LoomView.keyModifiers(event.modifierFlags), .bool(event.isARepeat)], directInput: routesShortcutKeys && !event.isARepeat) { return }
-        if focused == nil, layerScrollMotion.keyDown(event) { return }
-        switch event.keyCode {
-        case 48:
-            moveFocus(forward: !event.modifierFlags.contains(.shift))
-        case 49, 36, 76:
-            if let e = focused, e.kind == .toggle {
-                activate(e, flipping: e, directInput: !event.isARepeat)
-            } else if let e = focused { activate(e, directInput: !event.isARepeat) } else { super.keyDown(with: event) }
-        case 123, 124:
-            if let e = focused, isBusy(e) { return }
-            let towardsMaximum = (event.keyCode == 124) != (focused?.style.flipsForRightToLeft == true)
-            if let e = focused, e.kind == .slider {
-                let step = sliderStep(e)
-                setSlider(e, max(e.style.minValue, min(e.style.maxValue, e.style.value + (towardsMaximum ? step : -step))))
-            } else if let e = focused, e.kind == .stepSlider {
-                stepSlider(e, by: towardsMaximum ? 1 : -1)
-            } else { super.keyDown(with: event) }
-        case 125, 126:
-            if let e = focused, e.kind == .slider, e.style.vertical {
-                if isBusy(e) { return }
-                let step = event.keyCode == 126 ? sliderStep(e) : -sliderStep(e)
-                setSlider(e, max(e.style.minValue, min(e.style.maxValue, e.style.value + step)))
-            } else { super.keyDown(with: event) }
-        case 53:
-            focus(nil)
-        default:
-            super.keyDown(with: event)
+        for (id, field) in fields where field === first || field.currentEditor() === first {
+            if let e = renderer.controls[id] { return e }
         }
+        return nil
     }
 }
 
@@ -102,39 +68,9 @@ extension LoomView: DocumentEventHost {
     }
 }
 
-extension LoomEventPhase {
-    init(_ phase: NSEvent.Phase) {
-        self.init(rawValue: phase.rawValue)
-    }
-}
-
-extension LoomModifierFlags {
-    init(_ flags: NSEvent.ModifierFlags) {
-        self.init(rawValue: flags.rawValue)
-    }
-}
-
-final class LoomLocalEventMonitor: LoomEventMonitor {
-    private var token: Any?
-
-    init(matching mask: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> NSEvent?) {
-        token = NSEvent.addLocalMonitorForEvents(matching: mask, handler: handler)
-    }
-
-    deinit {
-        cancel()
-    }
-
-    func cancel() {
-        guard let token else { return }
-        self.token = nil
-        NSEvent.removeMonitor(token)
-    }
-}
-
 extension LoomView: LoomGestureHost {
     public var pointerGestureActive: Bool { gestures.isActive }
-    package var heldModifiers: LoomModifierFlags { LoomModifierFlags(NSEvent.modifierFlags) }
+    package var heldModifiers: LoomModifierFlags { LoomView.input.modifiers }
     package var isInWindow: Bool { window != nil }
     package var tracksPointer: Bool {
         get { renderer.tracking }
@@ -150,25 +86,30 @@ extension LoomView: LoomGestureHost {
     }
 
     package func monitorPinches(_ handle: @escaping (LoomPinchEvent) -> Bool) -> LoomEventMonitor {
-        LoomLocalEventMonitor(matching: [.magnify, .rotate]) { [weak self] event in
-            guard let self, let window = self.window, event.window === window else { return event }
-            let magnifies = event.type == .magnify
-            let pinch = LoomPinchEvent(kind: magnifies ? .magnify : .rotate, location: self.convert(event.locationInWindow, from: nil),
-                                       phase: LoomEventPhase(event.phase), amount: magnifies ? event.magnification : CGFloat(event.rotation))
-            return handle(pinch) ? nil : event
+        LoomView.input.monitor([.magnify, .rotate]) { [weak self] event in
+            guard let self, let window = self.window, event.eventWindow === window else { return false }
+            let magnifies = event.eventKind == .magnify
+            return handle(LoomPinchEvent(kind: magnifies ? .magnify : .rotate, location: self.convert(event.locationInWindow, from: nil),
+                                         phase: event.eventPhase, amount: magnifies ? event.magnification : CGFloat(event.rotation)))
         }
     }
 
-    func gestureMagnify(_ event: NSEvent, at p: CGPoint) -> Bool {
-        gestureMagnify(at: p, phase: LoomEventPhase(event.phase), magnification: event.magnification)
+    func gestureMagnify(_ event: LoomInputEvent, at p: CGPoint) -> Bool {
+        gestureMagnify(at: p, phase: event.eventPhase, magnification: event.magnification)
     }
 
-    func gestureRotate(_ event: NSEvent, at p: CGPoint) -> Bool {
-        gestureRotate(at: p, phase: LoomEventPhase(event.phase), degrees: CGFloat(event.rotation))
+    func gestureRotate(_ event: LoomInputEvent, at p: CGPoint) -> Bool {
+        gestureRotate(at: p, phase: event.eventPhase, degrees: CGFloat(event.rotation))
     }
 
-    func gestureScroll(_ event: NSEvent, at p: CGPoint) -> Bool {
-        gestureScroll(at: p, phase: LoomEventPhase(event.phase), momentum: LoomEventPhase(event.momentumPhase), dx: event.scrollingDeltaX, dy: event.scrollingDeltaY,
-                      timestamp: event.timestamp, precise: event.hasPreciseScrollingDeltas, modifiers: LoomModifierFlags(event.modifierFlags), inverted: event.isDirectionInvertedFromDevice)
+    func gestureScroll(_ event: LoomInputEvent, at p: CGPoint) -> Bool {
+        gestureScroll(at: p, phase: event.eventPhase, momentum: event.eventMomentum, dx: event.scrollingDeltaX, dy: event.scrollingDeltaY,
+                      timestamp: event.timestamp, precise: event.hasPreciseScrollingDeltas, modifiers: event.eventModifiers, inverted: event.isDirectionInvertedFromDevice)
     }
+}
+
+public extension LoomView {
+    func routeCapturedPointer(_ event: NSEvent) -> Bool { routeCapturedPointer(event as LoomInputEvent) }
+    func capturesGesture(_ event: NSEvent) -> Bool { capturesGesture(event as LoomInputEvent) }
+    func deliverCapturedGesture(_ event: NSEvent) { deliverCapturedGesture(event as LoomInputEvent) }
 }

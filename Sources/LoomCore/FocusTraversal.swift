@@ -62,6 +62,15 @@ public enum LoomFocusTraversal {
         return false
     }
 
+    public static func fieldId(_ e: Element) -> String? {
+        var x: Element? = e
+        while let c = x {
+            if !c.style.id.isEmpty { return c.style.id }
+            x = c.parent
+        }
+        return nil
+    }
+
     public static func next(in items: [Element], after focused: Element?, forward: Bool) -> Element? {
         guard !items.isEmpty else { return nil }
         guard let index = items.firstIndex(where: { $0 === focused }) else { return forward ? items.first : items.last }
