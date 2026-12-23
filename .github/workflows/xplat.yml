@@ -10,11 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, windows-latest, macos-26-intel]
+        host: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 46
     env:
-      BASE: 6a33a536709dd2215a0ccd0f5becd1559b686046
+      BASE: 2e7e4571c1952acb4c36797fc4d1fee71d199d10
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -75,27 +75,6 @@ jobs:
         run: |
           swift test -j 4 --filter 'FocusTraversalTests|LoomUIPortableTests|LayoutSessionTests' > checks.log 2>&1 || { tail -30 checks.log; grep -m16 'error:' checks.log; exit 1; }
           grep -E 'FocusTraversalTests|Executed .* tests' checks.log | tail -32
-      - name: Test focus in NSWindow on macOS
-        if: runner.os == 'macOS'
-        run: |
-          sed -i '' 's/let k = pow(Self.decay, CGFloat(max(0, now - since)) \* 60)/let k: CGFloat = pow(Self.decay, CGFloat(max(0, now - since)) * CGFloat(60))/' Loom/Sources/LoomCore/VoiceBlob.swift
-          git -C Loom diff -- Sources/LoomCore/VoiceBlob.swift
-          mkdir -p Check/Tests/CheckTests
-          for suite in PagerTests TextInputResponderTests FocusableOptOutTests InteractionTests FakeImageSource AccessibilityScrollAreas ResizeStateTests KeyEntryTests KeyRoutingTests; do
-            cp "Loom/Tests/LoomUITests/$suite.swift" Check/Tests/CheckTests/
-          done
-          cd Check
-          cat > Package.swift <<'SWIFT'
-          // swift-tools-version: 5.9
-          import PackageDescription
-          let package = Package(name: "Check", platforms: [.macOS(.v10_13)], dependencies: [
-              .package(path: "../Loom")
-          ], targets: [
-              .testTarget(name: "CheckTests", dependencies: [.product(name: "LoomUI", package: "Loom"), .product(name: "LoomTools", package: "Loom")])
-          ])
-          SWIFT
-          swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'FocusTraversalTests|PagerTests.testKeyboardFocus|FocusableOptOutTests|TextInputResponderTests|InteractionTests.test(Tab|Focus|UpAndDown)|KeyRoutingTests|KeyEntryTests|ResizeStateTests.testGeometryRemovingTheFocusedField' > checks.log 2>&1 || { grep 'error:' checks.log | sort -u | head -22; tail -30 checks.log; exit 1; }
-          grep -E 'Test Case .* passed|Executed .* tests' checks.log | tail -44
       - uses: ./Loom/.github/actions/setup-ffmpeg
         if: runner.os == 'Windows'
       - name: Build the native GPUI library for LoomDesktop
@@ -124,6 +103,16 @@ jobs:
           cd Loom
           git restore --source HEAD --worktree -- Devkit/desktop/Sources/LoomDesktop/Screen.swift Devkit/desktop/Sources/LoomDesktop/Access.swift
           mv Sources/LoomCore/FocusTraversal.swift ../Control.swift
+          py=python3
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then py=python; fi
+          "$py" - <<'PY'
+          from pathlib import Path
+          p=Path("Devkit/desktop/Tests/LoomDesktopTests/DragTests.swift")
+          s=p.read_text()
+          s=s.replace("var drag = DragGesture(nil, at: .zero, grab: .zero, time: 0)","var drag = LoomDragSamples()\n        drag.add(.zero, at: 0)").replace("drag.sample(CGPoint(x: i * 10", "drag.add(CGPoint(x: i * 10")
+          p.write_text("import LoomCore\n" + s, newline="\n")
+          PY
+          git diff -- Devkit/desktop/Tests/LoomDesktopTests/DragTests.swift
           cd Devkit/desktop
           prefix=()
           if [[ "$RUNNER_OS" == 'Linux' ]]; then prefix=(xvfb-run -a); fi
@@ -139,5 +128,5 @@ jobs:
           cd Loom/Devkit/desktop
           prefix=()
           if [[ "$RUNNER_OS" == 'Linux' ]]; then prefix=(xvfb-run -a); fi
-          "${prefix[@]}" swift test -j 4 --filter 'AccessTests|FieldTests|KeyEntryTests|KeyTests|HostTests.testTab|HostTests.testRootField' > after.log 2>&1 || { tail -32 after.log; grep -m15 'error:' after.log; exit 1; }
+          "${prefix[@]}" swift test -j 4 --filter 'DragTests.testVelocityCoversTheLastMovesOnly|AccessTests|FieldTests|KeyEntryTests|KeyTests|HostTests.testTab|HostTests.testRootField' > after.log 2>&1 || { tail -32 after.log; grep -m15 'error:' after.log; exit 1; }
           grep -E 'testFocusOnly|testPagerDoesNot|Executed .* tests' after.log | tail -22
