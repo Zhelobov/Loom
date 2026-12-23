@@ -1,4 +1,4 @@
-name: Check all portable suites with the exact keyboard focus revision
+name: Compare the Windows shader table and trace clock checks
 on:
   push:
     branches: [checks/keyboard-focus]
@@ -7,22 +7,40 @@ permissions:
 jobs:
   portable:
     if: github.repository == 'Zhelobov/Loom'
-    timeout-minutes: 24
-    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: 3aa8a012be3df3aab09543ff769f8f5b76207e6b
           persist-credentials: false
-      - name: Import the Swift signing keys
-        run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
-      - uses: swift-actions/setup-swift@v3
+          fetch-depth: 2
+      - uses: compnerd/gha-setup-swift@main
         with:
-          swift-version: '6.2.3'
-      - name: Run all tests without expanding every name into one argument
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Compare original and focus branch with identical files on disk
+        shell: bash
         run: |
           swift --version
-          test "$(git rev-parse HEAD)" = 3aa8a012be3df3aab09543ff769f8f5b76207e6b
-          swift test -j 4 > "$RUNNER_TEMP/all.log" 2>&1 || { grep -E 'error:|failed' "$RUNNER_TEMP/all.log" | cut -c1-240 | tail -25; tail -15 "$RUNNER_TEMP/all.log"; exit 1; }
-          grep -E 'FocusTraversalTests|^Test Suite .All tests|Executed [1-9][0-9]{3} tests' "$RUNNER_TEMP/all.log" | tail -22
+          test "$(git rev-parse HEAD^)" = 2e7e4571c1952acb4c36797fc4d1fee71d199d10
+          paths=(Sources/LoomCore/FocusTraversal.swift Tests/LoomTests/FocusTraversalTests.swift Devkit/desktop/Sources/LoomDesktop/Screen.swift Sources/LoomUI/Focus.swift Sources/LoomUI/FocusedField.swift Sources/LoomUI/Mac/DocumentEventBinding.swift Devkit/desktop/Tests/LoomDesktopTests/FieldTests.swift Devkit/desktop/Sources/LoomDesktop/Access.swift Devkit/desktop/Tests/LoomDesktopTests/AccessTests.swift Sources/LoomUI/LoomView.swift)
+          git ls-files --eol Devkit/gpui/src/glass/table.txt
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          for rev in HEAD^ HEAD; do
+            git restore --source="$rev" --worktree -- "${paths[@]}"
+            git diff --stat
+            echo "Testing $(git rev-parse "$rev")"
+            if swift test -j 4 -Xlinker /STACK:8388608 --filter 'GlassProgramTests.testTheShaderTableMatchesTheSharedTextFile|TraceClockTests|FocusTraversalTests' > check.log 2>&1; then
+              tail -10 check.log
+            else
+              grep -m4 -E 'error:' check.log | cut -c1-240
+              grep -E "Test Suite 'FocusTraversalTests'|TraceClockTests.testOriginIsOnTheUptimeClock.*(failed|passed)|GlassProgramTests.testTheShaderTableMatchesTheSharedTextFile.*(passed|failed) \\(|Executed .*tests" check.log | tail -10
+              grep -q 'GlassProgramTests.testTheShaderTableMatchesTheSharedTextFile.*XCTAssert' check.log || exit 1
+              if grep 'FocusTraversalTests.*failed' check.log; then exit 1; fi
+            fi
+          done
           git diff --exit-code
+          python -c "from pathlib import Path;p=Path('Devkit/gpui/src/glass/table.txt');p.write_bytes(p.read_bytes().replace(b'\r\n',b'\n'))"
+          git ls-files --eol Devkit/gpui/src/glass/table.txt
+          swift test --skip-build --filter 'GlassProgramTests.testTheShaderTableMatchesTheSharedTextFile|FocusTraversalTests'
