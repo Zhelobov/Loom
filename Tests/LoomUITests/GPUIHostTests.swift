@@ -140,13 +140,17 @@ final class GPUIHostTests: XCTestCase {
         window.orderFrontRegardless()
         LoomGPUIHost.attach(window)
         let surface = try XCTUnwrap(LoomGPUIHost.surface(for: window))
-        surface.pass(at: 1)
+        surface.pass()
         XCTAssertTrue(surface.showsFrames)
+        XCTAssertTrue(surface.keepsClock)
+        weak var mirror = surface.backend?.mirror
+        XCTAssertNotNil(mirror)
         let initial = mirrors
         XCTAssertGreaterThan(initial, 0)
         window.close()
         XCTAssertFalse(surface.showsFrames)
         XCTAssertFalse(surface.keepsClock)
+        XCTAssertNil(mirror)
         XCTAssertEqual(mirrors, initial)
         surface.release()
         surface.pass(at: 2)
