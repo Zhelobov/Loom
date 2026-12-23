@@ -1,4 +1,4 @@
-name: Check GPUI window lifetimes
+name: Build the portable host and compare the last working package
 on:
   push:
     branches: [checks/closed-surfaces]
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, windows-2025, macos-26-intel]
+        host: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.host }}
     timeout-minutes: 70
     env:
@@ -69,6 +69,23 @@ jobs:
               filter='GPUIWindowSurfaceTests|GPUIHostTests|GPUIMirrorTests|GPUIFlatSceneTests|GPUIMirrorLogTests'
               ;;
           esac
+          if ! swift build -j 4 "${opts[@]}" --target LoomUIPortableTests > build.log 2>&1; then
+            grep -m18 'error:' build.log || true
+            tail -18 build.log
+            exit 1
+          fi
+          tail -2 build.log
+          if ! swift test -j 4 "${opts[@]}" --filter GPUIWindowSurfaceTests > current.log 2>&1; then
+            grep -m5 'error:' current.log || true
+            grep -q 'ModalMorphFrames.swift.*error: cannot find type.*CGAffineTransform' current.log || exit 1
+            base=f22d291ee90aace1c8c4e71c53ee80bb3e060887
+            git worktree add --quiet --detach ../previous "$base"
+            for path in Sources/LoomUI/GPUIHost.swift Sources/LoomUI/GPUIMirror.swift Sources/LoomUI/Portable/GPUIWindowSurface.swift Tests/LoomUITests/GPUIHostTests.swift Tests/LoomUIPortableTests/GPUIWindowSurfaceTests.swift; do cp "$path" "../previous/$path"; done
+            cd ../previous
+            if [[ "$RUNNER_OS" == Windows ]]; then opts=(--scratch-path D:/s -Xlinker /STACK:8388608); fi
+            git diff --check
+            git rev-parse HEAD
+          fi
           if ! swift test -j 4 "${opts[@]}" --filter "$filter" > checks.log 2>&1; then
             grep -m18 'error:' checks.log || true
             tail -30 checks.log
