@@ -190,6 +190,8 @@ final class FieldTests: XCTestCase {
         screen.change(0) { $0.set("page", .int(1)) }
         screen.frame(size, scale: 1, time: 1)
         XCTAssertFalse(screen.editing)
+        screen.send("check")
+        XCTAssertEqual(current, "")
         XCTAssertFalse(screen.focus(on: "first"))
         XCTAssertTrue(screen.focus(on: "second"))
         screen.key("tab", modifiers: 1)

@@ -1755,7 +1755,7 @@ final class Screen: LoomRuntimeDelegate {
 
     func perform(_ node: Access.Node, _ action: Access.Action, value: Double, text: String) {
         let e = node.element, s = e.style
-        guard e.parent != nil || e === runtime.root, !s.hidden, !isBusy(e) else { return }
+        guard LoomFocusTraversal.isVisible(e, in: runtime, forTab: false), !isBusy(e) else { return }
         loom_host_redraw()
         if action == .reveal { return reveal(e) }
         if let link = node.link, action == .press {
