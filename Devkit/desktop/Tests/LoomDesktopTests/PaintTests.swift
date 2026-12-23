@@ -66,6 +66,28 @@ final class PaintTests: XCTestCase {
         XCTAssertEqual(painted(try open(source, rightToLeft: true)), ["arrow at 120 80 width 40 alpha 1.0"])
     }
 
+    func testAPaddedImageTurnsAroundThePointInsideItsPadding() throws {
+        let cases: [(modifier: String, rightToLeft: Bool, expected: String)] = [
+            ("rotation(180)", false, "arrow at 140 120 width 40 alpha 1.0"),
+            ("scale(0.5)", false, "arrow at 110 90 width 20 alpha 1.0"),
+            ("anchor(.leading).scale(0.5)", false, "arrow at 100 90 width 20 alpha 1.0"),
+            ("anchor(.leading).scale(0.5)", true, "arrow at 80 90 width 20 alpha 1.0"),
+            ("flipsForRightToLeft()", true, "arrow at 100 80 width 40 alpha 1.0"),
+        ]
+        for (modifier, rightToLeft, expected) in cases {
+            let screen = try open("ZStack { Media(\"arrow\").padding(leading: 40).frame(width: 80, height: 40).\(modifier) }", rightToLeft: rightToLeft)
+            XCTAssertEqual(painted(screen), [expected], modifier)
+        }
+    }
+
+    func testAPaddedImageTakesTheClickWhereItIsDrawn() throws {
+        let screen = try open("ZStack { Media(\"arrow\").padding(leading: 40).frame(width: 80, height: 40).scale(0.5).onTap { emit(\"tap\") } }")
+        XCTAssertEqual(painted(screen), ["arrow at 110 90 width 20 alpha 1.0"])
+        XCTAssertEqual(click(screen, 125, 100), ["tap"])
+        XCTAssertEqual(click(screen, 135, 100), [])
+        XCTAssertEqual(click(screen, 85, 100), [])
+    }
+
     func testTheTopmostShownElementTakesTheClick() throws {
         let source = """
         state change = ""
@@ -90,6 +112,31 @@ final class PaintTests: XCTestCase {
         XCTAssertEqual(click(mirrored, 55, 60), ["front"])
         XCTAssertEqual(click(mirrored, 100, 60), ["back"])
         XCTAssertEqual(click(mirrored, 160, 60), [])
+    }
+
+    func testARaisedViewInABlockCoversLaterSiblings() throws {
+        let loop = "for item in [1] key item {"
+        for (opening, closing) in [("if shown {", "}"), (loop, "}"), ("if shown { \(loop)", "} }"), (loop, "}.onMove { emit(\"move\") }")] {
+            let screen = try open("""
+            state shown = true
+            ZStack {
+                \(opening) Media("menu").frame(width: 40, height: 40).zIndex(1).onTap { emit("menu") } \(closing)
+                Media("row").frame(width: 40, height: 40).onTap { emit("row") }
+            }
+            """)
+            let block = opening + closing
+            XCTAssertEqual(painted(screen), ["row at 80 80 width 40 alpha 1.0", "menu at 80 80 width 40 alpha 1.0"], block)
+            XCTAssertEqual(click(screen, 100, 100), ["menu"], block)
+        }
+    }
+
+    func testARaisedRowCoversLaterRowsOfItsLoop() throws {
+        let screen = try open("""
+        ZStack {
+            for name in ["first", "second"] key name { Media(name).frame(width: 40, height: 40).zIndex(name == "first" ? 1 : 0) }
+        }
+        """)
+        XCTAssertEqual(painted(screen), ["second at 80 80 width 40 alpha 1.0", "first at 80 80 width 40 alpha 1.0"])
     }
 
     func testScrollingMovesPaintAndClicksTogether() throws {

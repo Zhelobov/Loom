@@ -32,7 +32,6 @@ final class Look {
     let palette: Int
     let hidden: Bool
     let skipped: Bool
-    let raised: Bool
     let groups: Bool
     let draws: Bool
     let clips: Bool
@@ -48,6 +47,7 @@ final class Look {
     private var text: Text?
     var changes: ShownContent?
     let hasParticleOverlay: Bool
+    var checkmark: Checkmark?
 
     init(_ e: Element, _ palette: Palette, _ generation: Int) {
         let s = e.style, scrolls = e.kind.isScroll
@@ -56,7 +56,6 @@ final class Look {
         self.palette = generation
         hidden = s.hidden
         skipped = s.hidden || s.maskContent
-        raised = s.zIndex != 0
         groups = s.glassGroup >= 0
         draws = Self.draws(e.kind)
         clips = (s.clip || scrolls) && s.shadow == 0 && s.pathData.isEmpty
