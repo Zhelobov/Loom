@@ -1,0 +1,16 @@
+VStack(spacing: 0) {
+    HStack(spacing: 0) {
+        StoryRing(count: 2, unseen: 1, lineWidth: 4, colors: "#00ff00", seen: "#ff0000").frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 3, unseen: 1, lineWidth: 4, live: true, close: true, liveColors: "#ff0077").frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 50, unseen: 1, lineWidth: 4, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 12, unseen: 12, lineWidth: 4, close: true, rounded: true).frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 8, unseen: 3, lineWidth: 4, spacing: 0.5).frame(width: 64, height: 64).frame(width: 80, height: 80)
+    }
+    HStack(spacing: 0) {
+        StoryRing(count: 4, unseen: 0, seenWidth: 4).frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 2, unseen: 1, loading: true, lineWidth: 4, loadingColors: "#0088ff").frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 1, upload: 0.5, lineWidth: 4, colors: "#ff7700").frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 6, unseen: 2, lineWidth: 3, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
+        StoryRing(count: 1, unseen: 1, lineWidth: 5, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
+    }
+}.background(.background)
