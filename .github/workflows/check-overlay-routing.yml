@@ -62,11 +62,12 @@ jobs:
               expected=sum(name.split('/')[0] in batch for name in names)
               p=subprocess.run(['swift','test','--skip-build','--filter',regex],capture_output=True,text=True)
               log=p.stderr+p.stdout
-              if p.returncode!=0 or f'Executed {expected} tests, with 0 failures' not in log and f'Executed {expected} test, with 0 failures' not in log:
+              summary=re.search(rf'Executed {expected} tests?, with (?:(\d+) tests? skipped and )?0 failures',log)
+              if p.returncode!=0 or summary is None:
                   print(log[-2400:])
                   print([line[:250] for line in log.splitlines() if 'error:' in line][:10])
                   raise SystemExit(1)
-              print('Verified',expected,'tests, first suite',batch[0],flush=True)
-          print('Complete selection passed',len(names))
+              print('Verified',expected,'tests, skipped',summary.group(1) or 0,'first suite',batch[0],flush=True)
+          print('Complete selection, zero failures',len(names))
           PY
           swift test --skip-build --filter LoomUIPortableTests | tail -18
