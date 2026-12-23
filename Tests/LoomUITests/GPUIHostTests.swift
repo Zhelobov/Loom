@@ -119,6 +119,53 @@ final class GPUIHostTests: XCTestCase {
         XCTAssertNil(root.mask)
     }
 
+    func testClosingARetainedWindowReleasesTheMirrorUntilItReopens() throws {
+        let before = (LoomGPUIRenderer.shared, LoomGPUIHost.enabled, LoomFrameClock.assumeVisible, GPUIMirror.makeHook)
+        let renderer = RecordingRenderer()
+        var mirrors = 0
+        LoomGPUIRenderer.shared = renderer
+        LoomGPUIHost.enabled = true
+        LoomFrameClock.assumeVisible = true
+        GPUIMirror.makeHook = {
+            mirrors += 1
+            return before.3()
+        }
+        defer {
+            (LoomGPUIRenderer.shared, LoomGPUIHost.enabled, LoomFrameClock.assumeVisible, GPUIMirror.makeHook) = before
+        }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.wantsLayer = true
+        window.orderFrontRegardless()
+        LoomGPUIHost.attach(window)
+        let surface = try XCTUnwrap(LoomGPUIHost.surface(for: window))
+        surface.pass(at: 1)
+        XCTAssertTrue(surface.showsFrames)
+        let initial = mirrors
+        XCTAssertGreaterThan(initial, 0)
+        window.close()
+        XCTAssertFalse(surface.showsFrames)
+        XCTAssertFalse(surface.keepsClock)
+        XCTAssertEqual(mirrors, initial)
+        surface.release()
+        surface.pass(at: 2)
+        XCTAssertEqual(mirrors, initial)
+        XCTAssertEqual(renderer.count("destroy"), 1)
+
+        window.orderFrontRegardless()
+        LoomGPUIHost.attach(window)
+        XCTAssertTrue(LoomGPUIHost.surface(for: window) === surface)
+        surface.pass(at: 3)
+        XCTAssertTrue(surface.showsFrames)
+        XCTAssertEqual(mirrors, initial + 1)
+        XCTAssertEqual(renderer.count("create"), 2)
+        XCTAssertEqual(renderer.count("submit"), 2)
+        window.close()
+        XCTAssertEqual(renderer.count("destroy"), 2)
+        XCTAssertEqual(mirrors, initial + 1)
+    }
+
     func testARefusedFrameReplacesTheSurfaceAndWhatItHolds() throws {
         let renderer = RecordingRenderer()
         let before = (LoomGPUIRenderer.shared, LoomGPUIHost.enabled, LoomFrameClock.assumeVisible)
