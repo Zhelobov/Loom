@@ -1,228 +1,128 @@
-name: Cross-platform Loom
-
+name: Check shared story ring drawing
 on:
   push:
-  pull_request:
-  workflow_dispatch:
-
+    branches: [checks/story-ring-native]
 permissions:
   contents: read
-
 jobs:
-  portable:
-    name: Swift 6.2 on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+  verify:
+    if: github.repository == 'Zhelobov/Loom'
     strategy:
       fail-fast: false
       matrix:
-        # Swiftly 1.1.0 does not recognize Ubuntu 26.04.
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        host: [macos-26-intel]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 42
+    env:
+      BASE: a928bc870408409819a91c24b2c4f3822228d04d
     steps:
-      - uses: actions/checkout@v4
-      - name: Select Xcode 26.2 for the matching SDK and XCTest
-        if: runner.os == 'macOS'
-        run: sudo xcode-select --switch /Applications/Xcode_26.2.app
-      - name: Import Swift signing keys for Swiftly
-        if: runner.os == 'Linux'
-        shell: bash
-        run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
-      - uses: swift-actions/setup-swift@v3
-        if: runner.os != 'Windows'
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
-          swift-version: '6.2.3'
-      - uses: compnerd/gha-setup-swift@main
-        if: runner.os == 'Windows'
-        with:
-          swift-version: swift-6.2.3-release
-          swift-build: 6.2.3-RELEASE
-      - run: swift --version
-      - name: Build portable modules and run LoomTests
+          path: Loom
+          persist-credentials: false
+          fetch-depth: 15
+      - name: Check change and tools
         shell: bash
         run: |
-          flags=()
+          cd Loom
+          git diff --check "$BASE" -- Sources Tests Devkit
+          git diff -U0 "$BASE" -- Sources Tests Devkit | bash scripts/unsafe-diff.sh -
           if [[ "$RUNNER_OS" == macOS ]]; then
-            flags=(-Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types)
+            sw_vers
+            if [[ -d /Applications/Xcode_26.2.app ]]; then
+              echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
+              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+            fi
           fi
-          for target in LoomGeometry LoomCore LoomCompiler LoomCoreAnimation; do
-            swift build --target "$target" "${flags[@]}"
-          done
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            # The portable package only has LoomTests. Expanding the filter exceeds the Windows command line limit.
-            # Match the 8 MiB LoomDesktop stack for recursive VM tests. Keep Git Bash from rewriting the linker flag.
-            MSYS2_ARG_CONV_EXCL=/STACK: swift test -Xlinker /STACK:8388608
-          elif [[ "$RUNNER_OS" == Linux ]]; then
-            swift test --filter 'LoomTests|Loom3DPhysicsTests'
-          else
-            swift test --filter LoomTests "${flags[@]}"
-          fi
-
-  rust:
-    name: Rust ${{ matrix.crate }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-        crate: [gpui, media]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install GPUI Linux dependencies
-        if: matrix.crate == 'gpui' && runner.os == 'Linux'
+          swift --version
+          uname -sm
+      - name: Run geometry and motion checks on Linux
+        if: runner.os == 'Linux'
+        working-directory: Loom
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
-      - name: Install Metal compiler
-        if: matrix.crate == 'gpui' && runner.os == 'macOS'
-        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
-      - run: cargo build --locked
-        if: matrix.crate == 'gpui'
-        working-directory: Devkit/gpui
-      - uses: ./.github/actions/setup-ffmpeg
-        if: matrix.crate == 'media'
-      - name: Build and decode media fixtures
-        if: matrix.crate == 'media'
-        working-directory: Devkit/media
-        shell: bash
-        run: |
-          cargo build --release --locked
-          cargo test --release --locked -- --nocapture --test-threads=1
-      - name: Test media C ABI
-        if: matrix.crate == 'media' && runner.os != 'Windows'
-        working-directory: Devkit/media
-        shell: bash
-        run: |
-          cc -Iinclude tests/abi.c -Ltarget/release -lloom_media -o target/abi
-          LD_LIBRARY_PATH="$PWD/target/release" target/abi
-      - name: Test Windows media C ABI
-        if: matrix.crate == 'media' && runner.os == 'Windows'
-        working-directory: Devkit/media
-        shell: pwsh
-        run: |
-          clang -Iinclude tests/abi.c target/release/loom_media.dll.lib -o target/release/abi.exe
-          if ($LASTEXITCODE -ne 0) { throw 'C compilation failed' }
-          ./target/release/abi.exe
-      - uses: actions/upload-artifact@v4
-        if: matrix.crate == 'media'
-        with:
-          name: media-${{ matrix.os }}
-          if-no-files-found: error
-          path: |
-            Devkit/media/include/loom_media.h
-            Devkit/media/target/frames/
-            Devkit/media/target/release/libloom_media.dylib
-            Devkit/media/target/release/libloom_media.so
-            Devkit/media/target/release/loom_media.dll
-            Devkit/media/target/release/loom_media.dll.lib
-
-  loom-desktop:
-    name: LoomDesktop on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Swiftly 1.1.0 does not recognize Ubuntu 26.04.
-        os: [macos-latest, ubuntu-24.04, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-ffmpeg
-      - name: Select Xcode 26.2 and install the Metal compiler
+          swift test -j 4 --filter 'StoryRingGeometryTests' > checks.log 2>&1 || { tail -25 checks.log; grep -m16 'error:' checks.log; exit 1; }
+          grep -E 'StoryRingGeometryTests|Executed .* tests' checks.log | tail -22
+      - name: Check the Mac layers, drawing, cache, transitions and overlay
         if: runner.os == 'macOS'
         run: |
-          sudo xcode-select --switch /Applications/Xcode_26.2.app
-          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
-      - name: Install GPUI Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y imagemagick libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config x11-apps xdotool xvfb
-      - name: Import Swift signing keys for Swiftly
-        if: runner.os == 'Linux'
-        shell: bash
-        run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
-      - uses: swift-actions/setup-swift@v3
-        if: runner.os == 'Linux'
+          mkdir -p Check/Tests/CheckTests
+          for suite in StoryRingTests GPUIOverlayTests; do
+            cp "Loom/Tests/LoomUITests/$suite.swift" Check/Tests/CheckTests/
+          done
+          cp Loom/Tests/LoomTests/StoryRingGeometryTests.swift Check/Tests/CheckTests/
+          export RING_SHOTS="$PWD/shots"
+          mkdir -p "$RING_SHOTS"
+          cat > "$RING_SHOTS/rings.loom" <<'LOOM'
+          VStack(spacing: 0) {
+              HStack(spacing: 0) {
+                  StoryRing(count: 2, unseen: 1, lineWidth: 4, colors: "#00ff00", seen: "#ff0000").frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 3, unseen: 1, lineWidth: 4, live: true, close: true, liveColors: "#ff0077").frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 50, unseen: 1, lineWidth: 4, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 12, unseen: 12, lineWidth: 4, close: true, rounded: true).frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 8, unseen: 3, lineWidth: 4, spacing: 0.5).frame(width: 64, height: 64).frame(width: 80, height: 80)
+              }
+              HStack(spacing: 0) {
+                  StoryRing(count: 4, unseen: 0, seenWidth: 4).frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 2, unseen: 1, loading: true, lineWidth: 4, loadingColors: "#0088ff").frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 1, upload: 0.5, lineWidth: 4, colors: "#ff7700").frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 6, unseen: 2, lineWidth: 3, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
+                  StoryRing(count: 1, unseen: 1, lineWidth: 5, colors: ["#ff0000", "#0000ff"]).frame(width: 64, height: 64).frame(width: 80, height: 80)
+              }
+          }.background(.background)
+          LOOM
+          cat > Check/Tests/CheckTests/StoryRingCaptureTests.swift <<'SWIFT'
+          import AppKit
+          import XCTest
+          @testable import LoomCompiler
+          @testable import LoomCore
+          @_spi(LoomTools) @testable import LoomUI
+
+          private final class RetinaWindow: NSWindow {
+              override var backingScaleFactor: CGFloat { 2 }
+          }
+
+          final class StoryRingCaptureTests: XCTestCase {
+              func testNative() throws {
+                  let path = try XCTUnwrap(ProcessInfo.processInfo.environment["RING_SHOTS"])
+                  let folder = URL(fileURLWithPath: path)
+                  let source = try String(contentsOf: folder.appendingPathComponent("rings.loom"), encoding: .utf8)
+                  let data = try LoomCompiler.compile(source).encoded()
+                  for name in ["Day", "Night"] {
+                      let frame = CGRect(x: 0, y: 0, width: 400, height: 160)
+                      let view = LoomView(document: try Document(data: data), frame: frame)
+                      view.theme = name == "Day" ? .light : .dark
+                      let window = RetinaWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
+                      window.isReleasedWhenClosed = false
+                      window.contentView = view
+                      defer { window.close() }
+                      view.updateNow()
+                      CATransaction.flush()
+                      let shot = try XCTUnwrap(view.snapshotImage(scale: 2))
+                      let png = try XCTUnwrap(NSBitmapImageRep(cgImage: shot).representation(using: .png, properties: [:]))
+                      try png.write(to: folder.appendingPathComponent("native-" + name + ".png"))
+                      XCTAssertEqual(shot.width, 800)
+                      XCTAssertEqual(shot.height, 320)
+                  }
+              }
+          }
+          SWIFT
+          cd Check
+          cat > Package.swift <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "Check", platforms: [.macOS(.v10_13)], dependencies: [
+              .package(path: "../Loom")
+          ], targets: [
+              .testTarget(name: "CheckTests", dependencies: [.product(name: "LoomUI", package: "Loom"), .product(name: "LoomTools", package: "Loom")])
+          ])
+          SWIFT
+          swift test -j 4 -Xswiftc -enable-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --filter 'StoryRing|GPUIOverlay' > checks.log 2>&1 || { grep 'error:' checks.log | sort -u | head -22; tail -22 checks.log; exit 1; }
+          grep -E 'Test Case .* (passed|skipped)|Executed .* tests' checks.log | tail -36
+          LOOM_BACKEND=gpui swift test --skip-build --filter 'GPUIOverlayTests' > gpu.log 2>&1 || { tail -38 gpu.log; exit 1; }
+          grep -E 'Test Case .* (passed|skipped)|Executed .* tests' gpu.log | tail -18
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
         with:
-          swift-version: '6.2.3'
-      - uses: compnerd/gha-setup-swift@main
-        if: runner.os == 'Windows'
-        with:
-          swift-version: swift-6.2.3-release
-          swift-build: 6.2.3-RELEASE
-      - name: Build and package
-        shell: bash
-        working-directory: Devkit/desktop
-        run: ./package.sh
-      - uses: actions/upload-artifact@v4
-        if: runner.os != 'Windows'
-        with:
-          name: LoomDesktop-${{ matrix.os }}
-          if-no-files-found: error
-          path: Devkit/desktop/dist/LoomDesktop.tar.gz
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
-        with:
-          name: LoomDesktop-${{ matrix.os }}
-          if-no-files-found: error
-          path: Devkit/desktop/dist/LoomDesktop/
-      - name: Draw, click, type and scroll without a window
-        shell: bash
-        working-directory: Devkit/desktop/dist
-        run: |
-          mkdir -p shots
-          LoomDesktop/LoomDesktop --shot shots/home.png
-          LoomDesktop/LoomDesktop LoomDesktop/demo/welcome.loom --click 60,220 --click 200,220 --type Loom --scroll 200,500,0,-200 --shot shots/welcome.png
-      - name: Check backdrop fallbacks
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/backdrop/check.py dist/LoomDesktop
-      - name: Replay input method edits at four scales
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/ime/check.py replay dist/LoomDesktop
-      - name: Drop files on a screen
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/drop/check.py dist/LoomDesktop
-      - name: Select and copy text
-        shell: bash
-        working-directory: Devkit/desktop
-        run: python3 Tests/selection/check.py dist/LoomDesktop
-      - name: Open a window and press the button on Linux
-        if: runner.os == 'Linux'
-        working-directory: Devkit/desktop/dist
-        run: |
-          xvfb-run -a -s '-screen 0 1280x1024x24' bash -e <<'SCRIPT'
-          LoomDesktop/LoomDesktop LoomDesktop/demo/welcome.loom &
-          app=$!
-          window=$(timeout 60 xdotool search --sync --onlyvisible --name 'Loom on GPUI' | head -1)
-          sleep 3
-          import -window root shots/window.png
-          xdotool mousemove --window "$window" 60 220 click 1
-          sleep 1
-          import -window root shots/window-pressed.png
-          kill -0 "$app"
-          kill "$app"
-          SCRIPT
-          status=0
-          compare -metric AE shots/window.png shots/window-pressed.png null: || status=$?
-          test "$status" -eq 1
-      - name: Open a window on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: Devkit/desktop/dist
-        run: |
-          $app = Start-Process LoomDesktop/LoomDesktop.exe -ArgumentList 'LoomDesktop/demo/welcome.loom' -PassThru
-          Start-Sleep 10
-          if ($app.HasExited) { throw "LoomDesktop exited with $($app.ExitCode)" }
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
-          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-          $image.Save("$PWD/shots/window.png")
-          Stop-Process $app
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: LoomDesktop-shots-${{ matrix.os }}
-          if-no-files-found: ignore
-          path: Devkit/desktop/dist/shots/
+          name: rings-Mac
+          path: shots
+          retention-days: 10

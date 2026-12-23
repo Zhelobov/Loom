@@ -983,28 +983,9 @@ final class Painter {
     }
 
     private func stories(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
-        guard case let .record(r) = e.style.storyRing else { return }
-        let count = min(64, r["count"]?.asInt ?? 0), unseen = r["unseen"]?.asInt ?? 0
-        guard count > 0 else { return }
-        let wide = r["lineWidth"]?.asDouble ?? 2, thin = r["seenWidth"]?.asDouble ?? 1
-        let fresh = r["colors"]?.asList?.compactMap { palette.ink(ColorRef($0)) } ?? []
-        let from = fresh.first ?? palette.ink(.token("storyUnreadStart"), "accent"), to = fresh.last ?? palette.ink(.token("storyUnreadEnd"), "accent")
-        let seen = palette.ink(.token("storyRead"), "secondary")
-        let radius = Double(min(bounds.width, bounds.height)) / 2 - wide / 2
-        let gap = count > 1 ? min(0.2, .pi / Double(count) / 2) + wide / radius : 0
-        for i in 0..<count {
-            let isNew = i >= count - unseen
-            let start = -.pi / 2 + Double(i) / Double(count) * 2 * .pi + gap / 2, end = -.pi / 2 + Double(i + 1) / Double(count) * 2 * .pi - gap / 2
-            guard isNew else {
-                c.arc(CGPoint(x: bounds.midX, y: bounds.midY), radius, start, end, width: thin, seen)
-                continue
-            }
-            let parts = max(1, 16 / count)
-            for k in 0..<parts {
-                let a = start + (end - start) * Double(k) / Double(parts), b = start + (end - start) * Double(k + 1) / Double(parts)
-                c.arc(CGPoint(x: bounds.midX, y: bounds.midY), radius, a, b, width: wide, from.mixed(to, (sin((a + b) / 2) + 1) / 2), round: true)
-            }
-        }
+        let ring = StoryRingPaint(e.style.storyRing, palette: palette)
+        ring.draw(c, in: bounds, at: reducesMotion ? 0 : time)
+        if ring.model.showsProgress && !reducesMotion { again(1.0 / 60) }
     }
 
     private func input(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
