@@ -120,6 +120,7 @@ final class GPUIHostTests: XCTestCase {
     }
 
     func testClosingARetainedWindowReleasesTheMirrorUntilItReopens() throws {
+        _ = NSApplication.shared
         let before = (LoomGPUIRenderer.shared, LoomGPUIHost.enabled, LoomFrameClock.assumeVisible, GPUIMirror.makeHook)
         let renderer = RecordingRenderer()
         var mirrors = 0
@@ -133,12 +134,19 @@ final class GPUIHostTests: XCTestCase {
         defer {
             (LoomGPUIRenderer.shared, LoomGPUIHost.enabled, LoomFrameClock.assumeVisible, GPUIMirror.makeHook) = before
         }
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        window.contentView?.wantsLayer = true
-        window.orderFrontRegardless()
-        LoomGPUIHost.attach(window)
+        let content = try XCTUnwrap(window.contentView)
+        content.wantsLayer = true
+        func open() {
+            window.orderFrontRegardless()
+            content.superview?.wantsLayer = true
+            content.superview?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            LoomGPUIHost.attach(window)
+        }
+        open()
         let surface = try XCTUnwrap(LoomGPUIHost.surface(for: window))
         surface.pass()
         XCTAssertTrue(surface.showsFrames)
@@ -157,8 +165,7 @@ final class GPUIHostTests: XCTestCase {
         XCTAssertEqual(mirrors, initial)
         XCTAssertEqual(renderer.count("destroy"), 1)
 
-        window.orderFrontRegardless()
-        LoomGPUIHost.attach(window)
+        open()
         XCTAssertTrue(LoomGPUIHost.surface(for: window) === surface)
         surface.pass(at: 3)
         XCTAssertTrue(surface.showsFrames)
