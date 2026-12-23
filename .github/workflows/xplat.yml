@@ -1,146 +1,78 @@
-name: Compare retained windows in the native GPUI host
+name: Check the GPUI host after the upstream transform fix
 on:
   push:
     branches: [checks/closed-surfaces]
 permissions:
   contents: read
 jobs:
-  compare:
+  verify:
     if: github.repository == 'Zhelobov/Loom'
-    runs-on: macos-26-intel
-    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 70
     env:
-      BASE: 29a89551b124a64c2cbd785fdfe799f132ccc5d7
+      BASE: 7e664b0734e6e24ead3e953852aaac444a1531d8
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
+          path: Loom
           persist-credentials: false
-          fetch-depth: 12
-      - name: Observe reader counts and reserved array bytes in the original and updated host
+          fetch-depth: 15
+      - name: Configure the portable build
+        if: runner.os == 'Linux'
         run: |
-          sw_vers
-          if [[ -d /Applications/Xcode_26.2.app ]]; then export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Check change and tools
+        shell: bash
+        run: |
+          cd Loom
+          git diff --check "$BASE" -- Sources Tests Devkit
+          git diff -U0 "$BASE" -- Sources Tests Devkit | bash scripts/unsafe-diff.sh -
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers
+            if [[ -d /Applications/Xcode_26.2.app ]]; then
+              echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
+              export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+            fi
+          fi
           swift --version
-          cat >> Sources/LoomUI/Portable/GPUIMirrorLog.swift <<'SWIFT'
-
-          extension GPUIMirrorLog {
-              var snapshot: (Int, Int, Int) { (readers.count, touched.count, touched.capacity * MemoryLayout<Change>.stride) }
-          }
-          SWIFT
-          cat >> Sources/LoomUI/GPUIMirrorChanges.swift <<'SWIFT'
-
-          #if (DEBUG || LOOM_BENCH) && os(macOS)
-          extension GPUIMirrorChanges {
-              var probe: (Int, Int, Int) {
-                  lock.lock()
-                  defer { lock.unlock() }
-                  return log.snapshot
-              }
-          }
-          #endif
-          SWIFT
-          cat > Tests/LoomUITests/ClosedMirrorProbeTests.swift <<'SWIFT'
-          import AppKit
-          import XCTest
-          @testable import LoomUI
-
-          private final class FrameSink: ValueTransformer {
-              override func transformedValue(_ value: Any?) -> Any? {
-                  guard let call = value as? [Any], let name = call.first as? String else { return nil }
-                  return name == "create" ? NSNumber(value: UInt64(7)) : NSNumber(value: true)
-              }
-          }
-
-          final class ClosedMirrorProbeTests: XCTestCase {
-              func testRetainedWindow() throws {
-                  _ = NSApplication.shared
-                  let old = (LoomGPUIRenderer.shared, LoomGPUIHost.enabled, LoomFrameClock.assumeVisible, LoomGPUIHost.driven, GPUIMirror.makeHook)
-                  let log = GPUIMirrorChanges.shared
-                  let driver = NSObject()
-                  let left = CALayer()
-                  let right = CALayer()
-                  var made = 0
-                  GPUIMirror.makeHook = {
-                      made += 1
-                      return old.4()
-                  }
-                  LoomGPUIRenderer.shared = FrameSink()
-                  LoomGPUIHost.enabled = true
-                  LoomGPUIHost.driven = true
-                  LoomFrameClock.assumeVisible = true
-                  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
-                  window.isReleasedWhenClosed = false
-                  window.contentView?.wantsLayer = true
-                  defer {
-                      window.close()
-                      log.remove(ObjectIdentifier(driver))
-                      (LoomGPUIRenderer.shared, LoomGPUIHost.enabled, LoomFrameClock.assumeVisible, LoomGPUIHost.driven, GPUIMirror.makeHook) = old
-                  }
-                  XCTAssertEqual(log.probe.0, 0)
-                  for i in 1...32 {
-                      try autoreleasepool {
-                          window.orderFrontRegardless()
-                          window.contentView?.superview?.wantsLayer = true
-                          window.contentView?.superview?.layoutSubtreeIfNeeded()
-                          window.displayIfNeeded()
-                          LoomGPUIHost.attach(window)
-                          let surface = try XCTUnwrap(LoomGPUIHost.surface(for: window))
-                          surface.pass(at: Double(i))
-                          XCTAssertTrue(surface.showsFrames, "cycle \(i)")
-                          XCTAssertEqual(log.probe.0, 1)
-                          window.close()
-                          XCTAssertFalse(surface.showsFrames)
-                      }
-                  }
-                  let closed = log.probe
-                  print("MEASURE cycles=32 mirrors=\(made) readersAfterClose=\(closed.0) capacityAfterClose=\(closed.2)")
-                  log.add(driver)
-                  var received = 0
-                  for _ in 0..<512 {
-                      for _ in 0..<128 {
-                          log.touch(left, .place)
-                          log.touch(right, .look)
-                      }
-                      received += try XCTUnwrap(log.take(driver)).count
-                  }
-                  XCTAssertEqual(received, 131072)
-                  let state = log.probe
-                  print("MEASURE received=\(received) readers=\(state.0) pending=\(state.1) reservedBytes=\(state.2)")
-                  XCTAssertTrue(LoomGPUIHost.surface(for: window) != nil)
-              }
-          }
-          SWIFT
-          test=Tests/LoomUITests/GPUIHostTests.swift
-          checks='GPUIHostTests.testClosingARetainedWindowReleasesTheMirrorUntilItReopens'
-          git restore --source="$BASE" --worktree -- Sources/LoomUI/GPUIHost.swift Sources/LoomUI/GPUIMirror.swift
-          sed -i '' -e '/weak var mirror = surface.backend?.mirror/d' -e '/XCTAssertNotNil(mirror)/d' -e '/XCTAssertNil(mirror)/d' "$test"
-          if swift test -j 4 --filter "$checks" > control.log 2>&1; then
-            tail -18 control.log
+          uname -sm
+      - name: Test the lifecycle, portable suite and native host
+        shell: bash
+        working-directory: Loom
+        run: |
+          opts=()
+          filter='GPUIWindowSurfaceTests|GPUIMirrorLogTests|ModalMorphFramesTests'
+          case "$RUNNER_OS" in
+            Windows)
+              export MSYS2_ARG_CONV_EXCL=/STACK:
+              opts=(--scratch-path D:/r -Xlinker /STACK:8388608)
+              ;;
+            Linux)
+              filter='LoomUIPortableTests|ModalMorphFramesTests'
+              ;;
+            macOS)
+              filter='GPUIWindowSurfaceTests|GPUIHostTests|GPUIMirrorTests|GPUIFlatSceneTests|GPUIMirrorLogTests'
+              ;;
+          esac
+          if ! swift test -j 4 "${opts[@]}" --filter "$filter" > checks.log 2>&1; then
+            grep -m18 'error:' checks.log || true
+            tail -30 checks.log
             exit 1
           fi
-          grep -m12 'error:' control.log || true
-          grep -E 'testClosingARetainedWindowReleasesTheMirrorUntilItReopens.*XCTAssertEqual failed' control.log
-          if ! swift test --skip-build --filter ClosedMirrorProbeTests > before.log 2>&1; then
-            grep -m10 'error:' before.log || true
-            tail -12 before.log
-          fi
-          grep MEASURE before.log || true
-          git restore --source=HEAD --worktree -- Sources/LoomUI/GPUIHost.swift Sources/LoomUI/GPUIMirror.swift "$test"
-          if ! swift test -j 4 --filter "$checks" > updated.log 2>&1; then
-            grep -m18 'error:' updated.log || true
-            tail -25 updated.log
-            exit 1
-          fi
-          tail -14 updated.log
-          if ! swift test --skip-build --filter ClosedMirrorProbeTests > after.log 2>&1; then
-            grep -m10 'error:' after.log || true
-            tail -14 after.log
-            exit 1
-          fi
-          grep MEASURE after.log
-          if ! swift test --skip-build --filter 'GPUIWindowSurfaceTests|GPUIHostTests|GPUIMirrorTests|GPUIFlatSceneTests|GPUIMirrorLogTests' > suite.log 2>&1; then
-            grep -m16 'error:' suite.log || true
-            tail -19 suite.log
-            exit 1
-          fi
-          grep -E 'GPUIWindowSurfaceTests|testClosingARetainedWindow|Tests.*skipped|Executed .* tests' suite.log | tail -34
+          grep -E 'GPUIWindowSurfaceTests|testClosingARetainedWindow|Tests.*skipped|Executed .* tests' checks.log | tail -34
+          grep -q 'GPUIWindowSurfaceTests.*passed' checks.log
